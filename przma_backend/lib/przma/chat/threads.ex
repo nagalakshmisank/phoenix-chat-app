@@ -14,6 +14,7 @@ defmodule Przma.Chat.Threads do
   write is needed.
   """
 
+  alias Przma.Chat.{History, Privacy}
   alias Przma.Social.Store
 
   @ns "chat"
@@ -24,14 +25,27 @@ defmodule Przma.Chat.Threads do
   @doc "All conversations, most recent first."
   def list(did) do
     with {:ok, rows} <- Store.list(did, @ns, @table, limit: 1000) do
-      {:ok, rows |> Enum.map(&view/1) |> Enum.sort_by(&(&1["last_at"] || 0), :desc)}
+      settings = History.all(did)
+      default = History.default()
+      receipts = Privacy.read_receipts?(did)
+
+      # pinned chats first (newest pin on top), then the most recent chat
+      {:ok,
+       rows
+       |> Enum.map(fn row ->
+         row
+         |> view(receipts)
+         |> Map.put("keep_history", Map.get(settings, row["thread_key"], default))
+       end)
+       |> Enum.sort_by(&{if(&1["pinned"] == true, do: 1, else: 0), &1["pinned_at"] || 0, &1["last_at"] || 0}, :desc)}
     end
   end
 
   @doc """
   Records a new item on a conversation. `info` identifies the thread
   (kind, peer_did, circle_id, title); `unread: true` also adds 1 to the
-  unread counter atomically.
+  unread counter atomically; `keep: false` (history off) stores no
+  preview text.
   """
   def touch(did, thread_key, info, item, opts \\ []) do
     fields =
@@ -39,7 +53,8 @@ defmodule Przma.Chat.Threads do
       |> Map.merge(%{
         "thread_key" => thread_key,
         "last_msg_id" => item["msg_id"],
-        "last_preview" => preview(item),
+        # History OFF: the chat list keeps no copy of the text.
+        "last_preview" => if(Keyword.get(opts, :keep, true), do: preview(item), else: ""),
         "last_actor_did" => item["actor_did"],
         "last_category" => item["category"],
         "last_at" => item["sent_at"]
@@ -102,21 +117,32 @@ defmodule Przma.Chat.Threads do
 
   # ── private ──────────────────────────────────────────────────────────
 
-  defp get_view(did, thread_key) do
-    with {:ok, thread} <- get(did, thread_key), do: {:ok, view(thread)}
+  @doc "One chat-list row as the API shows it."
+  def get_view(did, thread_key) do
+    with {:ok, thread} <- get(did, thread_key) do
+      {:ok, thread |> view(Privacy.read_receipts?(did)) |> Map.put("keep_history", History.keep?(did, thread_key))}
+    end
   end
 
-  defp view(thread) do
+  # With my read receipts off I do not see other people's blue ticks either (WhatsApp rule).
+  defp view(thread, receipts) do
     thread
     |> Map.put("unread_count", thread["unread_count"] || 0)
     |> Map.put("muted", muted?(thread))
+    |> Map.put("pinned", thread["pinned"] == true)
+    |> Map.put("pinned_msg_ids", List.wrap(thread["pinned_msg_ids"]))
+    |> then(fn t -> if receipts, do: t, else: Map.put(t, "peer_read_id", nil) end)
   end
 
   defp maybe_inc(fields, true), do: Map.put(fields, "$inc", %{"unread_count" => 1})
   defp maybe_inc(fields, _), do: fields
 
   defp preview(%{"content" => content}) when is_binary(content) and content != "", do: String.slice(content, 0, 80)
-  defp preview(%{"object_name" => name}) when is_binary(name), do: "File: " <> name
+  defp preview(%{"voice" => true}), do: "🎤 Voice message"
+  defp preview(%{"media_type" => "image"}), do: "📷 Photo"
+  defp preview(%{"media_type" => "video"}), do: "🎥 Video"
+  defp preview(%{"media_type" => "audio"}), do: "🎵 Audio"
+  defp preview(%{"object_name" => name}) when is_binary(name), do: "📄 " <> name
   defp preview(%{"text" => text}) when is_binary(text), do: String.slice(text, 0, 80)
   defp preview(_), do: ""
 end

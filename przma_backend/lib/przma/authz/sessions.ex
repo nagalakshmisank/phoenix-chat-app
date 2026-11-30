@@ -84,7 +84,11 @@ defmodule Przma.Authz.Sessions do
     Cache.delete({:session, sid})
 
     case result do
-      {:ok, [_ | _]} -> {:ok, true}
+      {:ok, [_ | _]} ->
+        # Close that device's websocket too, so it goes offline at once.
+        PRZMAWeb.UserSocket.disconnect_session(sid)
+        {:ok, true}
+
       {:ok, []} -> {:error, :not_found}
       err -> err
     end
@@ -102,6 +106,9 @@ defmodule Przma.Authz.Sessions do
              [did, reason]
            ) do
       Enum.each(rows, &Cache.delete({:session, &1.sid}))
+      # Close the open websockets too, so the user goes offline at once.
+      Enum.each(rows, &PRZMAWeb.UserSocket.disconnect_session(&1.sid))
+      PRZMAWeb.UserSocket.disconnect_user(did)
       {:ok, length(rows)}
     end
   end
@@ -160,6 +167,7 @@ defmodule Przma.Authz.Sessions do
          ) do
       {:ok, [_ | _] = rows} ->
         Enum.each(rows, &Cache.delete({:session, &1.sid}))
+        Enum.each(rows, &PRZMAWeb.UserSocket.disconnect_session(&1.sid))
 
         Telemetry.security_event(%{
           did: did,
@@ -184,6 +192,7 @@ defmodule Przma.Authz.Sessions do
     )
 
     Cache.delete({:session, sid})
+    PRZMAWeb.UserSocket.disconnect_session(sid)
   end
 
   defp maybe_touch(row, now, meta) do

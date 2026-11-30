@@ -65,7 +65,14 @@ defmodule Przma.Circle.Members do
 
   # ── join by invite code ──────────────────────────────────────────────
 
-  def join(%{did: did}, invite_code) do
+  @doc """
+  Joins with an invite code. Options: as_audience: true = join as
+  read-only audience (can read and react, cannot send), like a
+  WhatsApp/Telegram channel follower. A full circle also gives the
+  audience role (when the circle allows an audience), otherwise
+  :group_full.
+  """
+  def join(%{did: did}, invite_code, opts \\ []) do
     with {:ok, %{"circle_id" => circle_id, "owner_did" => owner}} <- Directory.invite(invite_code),
          {:ok, circle} <- Circles.get(owner, circle_id) do
       case get(owner, circle_id, did) do
@@ -73,11 +80,11 @@ defmodule Przma.Circle.Members do
           {:ok, join_result(circle_id, "active", role)}
 
         _ ->
-          role = capacity_role(circle)
-
-          if circle["join_approval_required"] == false,
-            do: admit(did, circle, role),
-            else: request(did, circle, role)
+          with {:ok, role} <- join_role(circle, opts[:as_audience] == true) do
+            if circle["join_approval_required"] == false,
+              do: admit(did, circle, role),
+              else: request(did, circle, role)
+          end
       end
     end
   end
@@ -122,8 +129,8 @@ defmodule Przma.Circle.Members do
 
   def approve(%{did: did} = me, circle_id, member_did) do
     with {:ok, %{owner: owner, circle: circle}} <- authorize(did, circle_id, "add_member"),
-         {:ok, %{"join_status" => "pending"}} <- join_record(owner, circle_id, member_did),
-         role = capacity_role(circle),
+         {:ok, %{"join_status" => "pending"} = request} <- join_record(owner, circle_id, member_did),
+         {:ok, role} <- join_role(circle, request["requested_role"] == "audience"),
          :ok <- add_row(owner, circle_id, member_did, role, "link_approved", did),
          :ok <- set_join_status(owner, circle_id, member_did, "approved") do
       # Same as the previous backend: an approved member becomes the owner's contact.
@@ -165,7 +172,7 @@ defmodule Przma.Circle.Members do
     with {:ok, %{owner: owner, circle: circle}} <- authorize(did, circle_id, "add_member"),
          {:ok, _contact} <- in_contacts(did, member_did),
          :ok <- not_active(owner, circle_id, member_did),
-         role = capacity_role(circle),
+         {:ok, role} <- capacity_role(circle),
          :ok <- add_row(owner, circle_id, member_did, role, "direct_add", did) do
       notify(member_did, did, "CircleAdded", "#{name(did)} added you to #{circle["name"]}", circle_id, member_did,
         pointer: pointer(circle, role, "active")
@@ -188,6 +195,18 @@ defmodule Przma.Circle.Members do
 
       Publisher.circle_event(circle_id, "member_removed", %{member_did: target_did})
       {:ok, %{"circle_id" => circle_id, "member_did" => target_did, "status" => "removed"}}
+    end
+  end
+
+  @doc "Unmute = back from 'restricted' to 'member' (owner / admin)."
+  def unmute(%{did: did}, circle_id, target_did) do
+    with {:ok, %{role: role, owner: owner}} <- authorize(did, circle_id, "remove_member"),
+         {:ok, "restricted"} <- role(owner, circle_id, target_did),
+         :ok <- check(Permissions.can_remove?(role, "restricted"), :forbidden) do
+      change_role(did, circle_id, target_did, "member", "member_unmuted")
+    else
+      {:ok, _other_role} -> {:error, :not_muted}
+      err -> err
     end
   end
 
@@ -336,8 +355,23 @@ defmodule Przma.Circle.Members do
 
   # Once the circle is full, later joiners become "audience" (read-only)
   # and are counted separately, so they never use up member places.
+  # No audience allowed, or the audience is full too: :group_full.
   defp capacity_role(circle) do
-    if (circle["member_count"] || 0) >= (circle["max_members"] || 256), do: "audience", else: "member"
+    if (circle["member_count"] || 0) >= (circle["max_members"] || 256),
+      do: audience_role(circle),
+      else: {:ok, "member"}
+  end
+
+  defp join_role(%{"allow_audience" => false}, true = _as_audience), do: {:error, :audience_not_allowed}
+  defp join_role(circle, true = _as_audience), do: audience_role(circle)
+  defp join_role(circle, _), do: capacity_role(circle)
+
+  defp audience_role(circle) do
+    cond do
+      circle["allow_audience"] == false -> {:error, :group_full}
+      (circle["audience_count"] || 0) >= (circle["max_audience"] || 500) -> {:error, :group_full}
+      true -> {:ok, "audience"}
+    end
   end
 
   defp join_record_id(circle_id, member_did), do: "join-" <> row_id(circle_id, member_did)

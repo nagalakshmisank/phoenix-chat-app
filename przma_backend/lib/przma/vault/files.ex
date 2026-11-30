@@ -5,7 +5,7 @@ defmodule Przma.Vault.Files do
 
       files/private/   file metadata, owner-only by default (grantable later)
       files/personal/  file metadata, never grantable
-      files/public/    file metadata, shareable; CAS metadata also copied to Postgres
+      files/public/    file metadata, shareable
       files/cas/       the CAS ledger (one doc per unique hash) + the bytes in S3
 
   Where everything lands (user kc_user1):
@@ -13,29 +13,29 @@ defmodule Przma.Vault.Files do
       S3       perkeep/did_przma_kc_user1/files/cas/ab/ab12…ef     original bytes, once per hash
       Lance    perkeep/did_przma_kc_user1/files/{space}/index.lance  one row per uploaded file
                perkeep/did_przma_kc_user1/files/cas/cas_meta.lance   one row per unique hash
-      Postgres przma_commons_cas.cas_table                          PUBLIC files only (did + hash)
+      Postgres przma_commons_cas.cas_catalogue                      INDEX only: 1 row per user (counts + pointers)
 
   Upload order (upload/5), every step authorized via the pzdb URI:
     1. Cas.put/3          authorize (files, space) -> bytes to S3 (dedup by hash)
     2. CasMeta.record/6   CAS ledger doc: ref_count +1 (atomic), referenced_spaces
     3. index row          file metadata in files/{space}/index.lance (id = file_id)
-    4. public only        Przma.CommonsCas.Replicator -> Postgres cas_table
+    4. index table        Przma.CommonsCas.Catalogue -> +1 count in Postgres cas_catalogue
 
-  The Postgres copy is best-effort (never fails the upload) but NOT
-  silent: its outcome is returned as `commons` ("replicated", "skipped"
-  or "failed: …") and logged at error level on failure. It runs for all
-  three upload paths: upload/5, upload_blob/4 and sync_record/5.
+  The index-table update is best-effort (never fails the upload) but NOT
+  silent: its outcome is returned as `commons` ("catalogued", "skipped"
+  or "failed: …") and logged at error level on failure. upload/5 and
+  sync_record/5 count the file; upload_blob/4 writes no index row, so it
+  is counted when its record is synced.
   """
 
   require Logger
 
-  alias Przma.CommonsCas.Replicator
+  alias Przma.CommonsCas.Catalogue
   alias Przma.Vault.{Cas, CasMeta, PzdbConnector, PzdbUri}
 
   @namespace "files"
   @table "index"
   @default_space "private"
-  @public_space "public"
 
   @type file_metadata :: %{
           filename: String.t(),
@@ -80,7 +80,8 @@ defmodule Przma.Vault.Files do
       }
 
       with :ok <- PzdbConnector.write(actor, PzdbUri.to_string(uri), [row]) do
-        commons = replicate_if_public(space, owner_did, actor.did, content_cas, mime_type, size_bytes, ref_count)
+        # Index table (Postgres cas_catalogue): +1 in this space, pointer set.
+        commons = Catalogue.file_added(owner_did, space, mime_type)
 
         # Vector search: index text/PDF files in the background (off unless SEARCH_AUTO_INDEX=true).
         Przma.Search.Indexer.index_file_async(owner_did, file_id, metadata.filename, mime_type, bytes, space)
@@ -93,7 +94,7 @@ defmodule Przma.Vault.Files do
   @doc """
   Content-only upload — Cas.put/3 + the CAS ledger bump, WITHOUT an
   index document (offline clients sync the record later via
-  sync_record/5). Public uploads are copied to Postgres here too.
+  sync_record/5).
   Opts: :space, :owner_did, :content_type.
   """
   @spec upload_blob(PzdbConnector.actor(), String.t(), binary(), keyword()) ::
@@ -102,23 +103,22 @@ defmodule Przma.Vault.Files do
   def upload_blob(%{did: actor_did} = actor, tenant_uuid, bytes, opts \\ []) when is_binary(bytes) do
     owner_did = Keyword.get(opts, :owner_did, actor_did)
     space = Keyword.get(opts, :space, @default_space)
-    mime_type = Keyword.get(opts, :content_type) || "application/octet-stream"
     uri = build_pzdb_uri(tenant_uuid, owner_did, space)
     size_bytes = byte_size(bytes)
 
     with {:ok, content_cas} <- Cas.put(actor, uri, bytes),
          {:ok, ref_count} <- CasMeta.record(actor, tenant_uuid, owner_did, content_cas, size_bytes, space) do
       count_new_storage(owner_did, ref_count, size_bytes)
-      commons = replicate_if_public(space, owner_did, actor.did, content_cas, mime_type, size_bytes, ref_count)
-      {:ok, %{content_cas: content_cas, size_bytes: size_bytes, ref_count: ref_count, commons: commons}}
+      # No index row yet (syncFileRecord writes it), so nothing to catalogue.
+      {:ok, %{content_cas: content_cas, size_bytes: size_bytes, ref_count: ref_count, commons: "skipped"}}
     end
   end
 
   @doc """
   Record-only sync — writes just the index document for a `content_cas`
   whose bytes were already uploaded via upload_blob/4. Does NOT bump the
-  ledger again (the blob upload already counted it). If the record is
-  public, the CAS metadata is (re)copied to Postgres.
+  ledger again (the blob upload already counted it). The file is counted
+  in the index table (cas_catalogue) once.
   """
   @spec sync_record(PzdbConnector.actor(), String.t(), String.t(), file_metadata(), keyword()) ::
           {:ok, %{file_id: String.t(), commons: String.t()}} | {:error, term()}
@@ -140,15 +140,11 @@ defmodule Przma.Vault.Files do
       created_at: System.os_time(:microsecond)
     }
 
-    with :ok <- PzdbConnector.write(actor, PzdbUri.to_string(uri), [row]) do
-      commons =
-        if space == @public_space do
-          {size, ref_count} = ledger_size_and_count(actor, tenant_uuid, owner_did, content_cas, row.size_bytes)
-          replicate_if_public(space, owner_did, actor.did, content_cas, mime_type, size, ref_count)
-        else
-          "skipped"
-        end
+    # A client re-syncing a record it already sent must not be counted twice.
+    already_indexed = Keyword.get(opts, :file_id) != nil and indexed?(actor, uri, file_id)
 
+    with :ok <- PzdbConnector.write(actor, PzdbUri.to_string(uri), [row]) do
+      commons = if already_indexed, do: "skipped", else: Catalogue.file_added(owner_did, space, mime_type)
       {:ok, %{file_id: file_id, commons: commons}}
     end
   end
@@ -202,36 +198,9 @@ defmodule Przma.Vault.Files do
     end
   end
 
-  defp ledger_size_and_count(actor, tenant_uuid, owner_did, content_cas, fallback_size) do
-    case CasMeta.get(actor, tenant_uuid, owner_did, content_cas) do
-      {:ok, doc} -> {doc["size_bytes"] || fallback_size, doc["ref_count"] || 1}
-      {:error, _} -> {fallback_size, 1}
-    end
+  defp indexed?(actor, uri, file_id) do
+    match?({:ok, _}, PzdbConnector.read_by_id(actor, PzdbUri.to_string(uri), file_id))
   end
-
-  defp replicate_if_public(@public_space, owner_did, created_by, content_cas, mime_type, size_bytes, ref_count) do
-    attrs = %{
-      hash: content_cas,
-      did: owner_did,
-      created_by: created_by,
-      file_origin: owner_did,
-      mime_type: mime_type,
-      size_bytes: size_bytes,
-      ref_count: ref_count,
-      is_encrypted: false,
-      s3_uri: CasMeta.internal_s3_uri(owner_did, content_cas)
-    }
-
-    case Replicator.replicate(attrs) do
-      :ok -> "replicated"
-      {:error, reason} -> "failed: " <> reason_text(reason)
-    end
-  end
-
-  defp replicate_if_public(_space, _owner, _by, _cas, _mime, _size, _ref_count), do: "skipped"
-
-  defp reason_text(reason) when is_binary(reason), do: reason
-  defp reason_text(reason), do: inspect(reason)
 
   # Storage used (przma_authz.storage_usage): count only NEW content
   # (ref_count 1), since a duplicate upload is stored once (CAS).

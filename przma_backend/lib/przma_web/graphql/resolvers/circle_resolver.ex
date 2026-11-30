@@ -21,13 +21,15 @@ defmodule PRZMAWeb.Graphql.Resolvers.CircleResolver do
   def follow(%{circle_id: id}, res), do: run(res, fn me -> Circles.follow(me, id) end)
 
   # membership
-  def join(%{invite_code: code}, res), do: run(res, fn me -> Members.join(me, code) end)
+  def join(%{invite_code: code} = args, res),
+    do: run(res, fn me -> Members.join(me, code, as_audience: args[:as_audience] == true) end)
   def leave(%{circle_id: id}, res), do: run(res, fn me -> Members.leave(me, id) end)
   def approve(%{circle_id: id, member_did: did}, res), do: run(res, fn me -> Members.approve(me, id, did) end)
   def deny(%{circle_id: id, member_did: did}, res), do: run(res, fn me -> Members.deny(me, id, did) end)
   def add(%{circle_id: id, member_did: did}, res), do: run(res, fn me -> Members.add(me, id, did) end)
   def remove(%{circle_id: id, member_did: did}, res), do: run(res, fn me -> Members.remove(me, id, did) end)
   def mute(%{circle_id: id, member_did: did}, res), do: run(res, fn me -> Members.mute(me, id, did) end)
+  def unmute(%{circle_id: id, member_did: did}, res), do: run(res, fn me -> Members.unmute(me, id, did) end)
 
   def update_role(%{circle_id: id, member_did: did, role: role}, res),
     do: run(res, fn me -> Members.update_role(me, id, did, role) end)

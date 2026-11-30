@@ -9,6 +9,10 @@ defmodule PRZMAWeb.Graphql.Schema do
   import_types PRZMAWeb.Graphql.Types.SocialTypes
   import_types PRZMAWeb.Graphql.Types.CalendarTypes
   import_types PRZMAWeb.Graphql.Types.AuthzTypes
+  import_types PRZMAWeb.Graphql.Types.PresenceTypes
+  import_types PRZMAWeb.Graphql.Types.ChatSyncTypes
+  import_types PRZMAWeb.Graphql.Types.ChatExtraTypes
+  import_types PRZMAWeb.Graphql.Types.CatalogueTypes
   alias PRZMAWeb.Graphql.Resolvers.{ProfileResolver, FilesResolver, RegistrationResolver}
 
   # The chat / circle / social services return documents (decoded doc_json), whose
@@ -49,6 +53,10 @@ defmodule PRZMAWeb.Graphql.Schema do
     import_fields :social_queries
     import_fields :calendar_queries
     import_fields :authz_queries
+    import_fields :presence_queries
+    import_fields :chat_sync_queries
+    import_fields :chat_extra_queries
+    import_fields :catalogue_queries
 
     @desc "The caller's profile (vault namespace, private space)."
     field :profile, :profile do
@@ -88,6 +96,9 @@ defmodule PRZMAWeb.Graphql.Schema do
     import_fields :social_mutations
     import_fields :calendar_mutations
     import_fields :authz_mutations
+    import_fields :presence_mutations
+    import_fields :chat_sync_mutations
+    import_fields :chat_extra_mutations
 
     @desc """
     Call once right after Keycloak sign-up (safe to repeat). Creates the
@@ -138,6 +149,8 @@ defmodule PRZMAWeb.Graphql.Schema do
   end
 
   subscription do
+    import_fields :presence_subscriptions
+
     @desc """
     Everything that lands in my inbox, live: direct messages, circle
     messages, files and notifications. `silent` is true when the chat is
@@ -146,7 +159,8 @@ defmodule PRZMAWeb.Graphql.Schema do
     field :notification_received, :activity do
       config fn _args, %{context: context} ->
         case context do
-          %{did: did} when is_binary(did) -> {:ok, topic: "user:" <> did}
+          # also marks the user online (PRZMAWeb.Presence)
+          %{did: did} when is_binary(did) -> PRZMAWeb.Presence.track_and_topic(context)
           _ -> {:error, "unauthorized"}
         end
       end

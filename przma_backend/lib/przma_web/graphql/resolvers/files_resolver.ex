@@ -110,13 +110,17 @@ defmodule PRZMAWeb.Graphql.Resolvers.FilesResolver do
     end
   end
 
-  @doc "Postgres commons CAS check — for testing the public-file copy."
+  @doc "Postgres index table check (cas_catalogue: one row per user)."
   def commons_cas_status(_args, %{context: %{did: did}}) when is_binary(did) do
-    case Przma.CommonsCas.Replicator.health() do
-      {:ok, count} -> {:ok, "ok: #{count} rows in cas_table"}
+    case Przma.CommonsCas.Catalogue.health() do
+      {:ok, count} -> {:ok, "ok: #{count} rows in cas_catalogue"}
       {:error, reason} -> {:ok, "error: " <> reason}
     end
   end
+
+  @doc "The caller's own row of the index table (counts and pointers)."
+  def my_catalogue(_args, %{context: %{did: did}}) when is_binary(did), do: Przma.CommonsCas.Catalogue.get(did)
+  def my_catalogue(_args, _resolution), do: {:error, "unauthorized"}
 
   def commons_cas_status(_args, _resolution), do: {:error, "unauthorized"}
 

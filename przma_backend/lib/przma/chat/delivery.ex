@@ -10,7 +10,12 @@ defmodule Przma.Chat.Delivery do
        circle:private:memberships:{circle_id}  ("you are now a member")
 
   After writing, the item is pushed live to the recipient if they are
-  connected (GraphQL subscription `notificationReceived`).
+  connected (GraphQL subscription `notificationReceived`) and queued for
+  each of their devices until it is acked (Przma.Chat.Sync).
+
+  Writes go through Przma.Chat.Buffer (Postgres queue, batched to Lance).
+  A chat whose recipient switched history OFF is delivered but never
+  saved in their vault.
 
   A recipient whose database does not exist (never registered) is
   reported in `failed`; the others are still delivered.
@@ -18,8 +23,8 @@ defmodule Przma.Chat.Delivery do
 
   require Logger
 
-  alias Przma.Chat.Threads
-  alias Przma.Notify.{Publisher, Settings}
+  alias Przma.Chat.{History, Sync, Threads}
+  alias Przma.Notify.{Publisher, Push, Settings}
   alias Przma.Social.{Key, Store}
 
   @doc """
@@ -56,11 +61,18 @@ defmodule Przma.Chat.Delivery do
   def retract(did, box, record_id) when box in ["inbox", "outbox"] do
     case Store.get(did, "chat", box, record_id) do
       {:ok, _} ->
-        Store.put(did, "chat", box, record_id, %{
-          "status" => "deleted",
-          "content" => nil,
-          "deleted_at" => System.os_time(:microsecond)
-        })
+        Store.put(
+          did,
+          "chat",
+          box,
+          record_id,
+          %{
+            "status" => "deleted",
+            "content" => nil,
+            "deleted_at" => System.os_time(:microsecond)
+          },
+          persist: :auto
+        )
 
       {:error, :not_found} ->
         :ok
@@ -76,17 +88,26 @@ defmodule Przma.Chat.Delivery do
     thread = resolve(opts[:thread], recipient)
     record = resolve(opts[:record], recipient) || Key.record(thread, item["msg_id"])
     doc = Map.merge(item, %{"thread_key" => thread, "status" => "delivered"})
+    counted = Keyword.get(opts, :count, true)
 
-    with :ok <- Store.put(recipient, "chat", "inbox", record, doc),
+    # The recipient decides whether THEIR copy is kept in their vault
+    # (Przma.Chat.History). Notification records (count: false, e.g.
+    # follow-<did>, join requests) are always kept.
+    keep = not counted or History.keep?(recipient, thread)
+
+    with :ok <- Store.put(recipient, "chat", "inbox", record, doc, persist: keep),
          :ok <- write_pointer(recipient, resolve(opts[:pointer], recipient)) do
-      if Keyword.get(opts, :count, true) do
+      if counted do
+        # One waiting row per device until it acks (Przma.Chat.Sync).
+        Sync.add(recipient, record, thread, item["msg_id"])
         silent = silent?(recipient, thread, item["category"])
         info = resolve(opts[:thread_info], recipient) || %{}
-        Threads.touch(recipient, thread, info, item, unread: true)
+        Threads.touch(recipient, thread, info, item, unread: true, keep: keep)
 
-        doc
-        |> Map.merge(%{"id" => item["msg_id"], "direction" => "in", "read" => false, "silent" => silent})
-        |> then(&Publisher.notify(recipient, &1))
+        live = Map.merge(doc, %{"id" => item["msg_id"], "direction" => "in", "read" => false, "silent" => silent})
+        Publisher.notify(recipient, live)
+        # closed apps: FCM push to the devices that are not connected (not for muted chats)
+        unless silent, do: Push.notify(recipient, live)
       end
 
       :ok

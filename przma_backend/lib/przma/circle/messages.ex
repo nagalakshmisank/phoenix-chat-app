@@ -12,7 +12,7 @@ defmodule Przma.Circle.Messages do
   alias Przma.Notify.Publisher
   alias Przma.Social.Key
 
-  def send(%{did: did}, circle_id, attrs) do
+  def send(%{did: did}, circle_id, attrs, opts \\ []) do
     with {:ok, %{owner: owner, circle: circle}} <- Members.authorize(did, circle_id, "send_message"),
          {:ok, item} <- Messages.build_item(did, "Message", attrs, %{"circle_id" => circle_id}),
          {:ok, members} <- Members.list(owner, circle_id) do
@@ -25,6 +25,8 @@ defmodule Przma.Circle.Messages do
            :ok <- Threads.touch(did, thread, info, item),
            {:ok, _report} <- Delivery.deliver(recipients, item, thread: thread, thread_info: info) do
         message = Messages.view(Map.merge(item, %{"thread_key" => thread, "status" => "sent"}), "out", nil)
+        # my other devices see it too
+        Messages.sync_own(did, thread, message, opts[:origin_device])
         Publisher.circle_event(circle_id, "new_message", %{message_id: item["msg_id"], actor_did: did})
         {:ok, message}
       end

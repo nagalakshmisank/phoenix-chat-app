@@ -11,6 +11,8 @@ defmodule Przma.Application do
 
     children = [
       {Phoenix.PubSub, name: Przma.PubSub},
+      # Who is online (chat presence). Needs PubSub, so it starts right after it.
+      PRZMAWeb.Presence,
       PRZMAWeb.Endpoint,
       # GraphQL subscriptions (notificationReceived, circleEvent).
       {Absinthe.Subscription, PRZMAWeb.Endpoint},
@@ -33,6 +35,13 @@ defmodule Przma.Application do
       {Registry, keys: :unique, name: Przma.Storage.DocWriterRegistry},
       {DynamicSupervisor, name: Przma.Storage.DocWriterSupervisor, strategy: :one_for_one},
       Przma.Storage.LanceCompactor,
+      # Chat write-behind: writes queued chat rows to Lance every few seconds
+      # and cleans up delivered history-off messages (lib/przma/chat/flusher.ex).
+      Przma.Chat.Flusher,
+      # Closes websockets whose token expired (lib/przma/chat/socket_expiry.ex).
+      Przma.Chat.SocketExpiry,
+      # Background FCM push notifications for closed apps (lib/przma/notify/push.ex).
+      {Task.Supervisor, name: Przma.Notify.PushSupervisor},
       # Vector search: background indexing tasks (Przma.Search.Indexer).
       {Task.Supervisor, name: Przma.Search.TaskSupervisor},
       # Calendar: fires due reminders every minute (single node only).

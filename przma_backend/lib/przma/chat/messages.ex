@@ -13,7 +13,7 @@ defmodule Przma.Chat.Messages do
   returned by uploadFile/uploadBlob) and `object_name`.
   """
 
-  alias Przma.Chat.{Delivery, Threads}
+  alias Przma.Chat.{Dedupe, Delivery, History, Media, Sync, Threads}
   alias Przma.Social.{Directory, Key, Store}
   alias Przma.Vault.Files
 
@@ -22,23 +22,55 @@ defmodule Przma.Chat.Messages do
 
   # ── send ─────────────────────────────────────────────────────────────
 
-  @doc "Sends a direct message from `me` (%{did: ...}) to `to_did`."
-  def send_dm(%{did: sender}, to_did, attrs) do
+  @doc """
+  Sends a direct message from `me` (%{did: ...}) to `to_did`.
+  Options: :origin_device = the device that sent it (its own copy comes
+  back in the reply; the sender's OTHER devices get it live and in
+  pendingMessages).
+  """
+  def send_dm(%{did: sender}, to_did, attrs, opts \\ []) do
     with :ok <- check(to_did != sender, :cannot_message_yourself),
          {:ok, _account} <- Directory.account(to_did),
          {:ok, item} <- build_item(sender, "Message", attrs) do
       my_thread = Key.dm_thread(to_did)
 
-      with :ok <- write_outbox(sender, my_thread, item, [to_did]),
-           :ok <- Threads.touch(sender, my_thread, %{"kind" => "dm", "peer_did" => to_did}, item),
-           {:ok, report} <-
-             Delivery.deliver([to_did], item,
-               thread: Key.dm_thread(sender),
-               thread_info: %{"kind" => "dm", "peer_did" => sender}
-             ) do
-        {:ok, view(Map.merge(item, %{"thread_key" => my_thread, "status" => status(report)}), "out", nil)}
+      # Same client_id sent again (retry after a lost connection):
+      # return the first message, do not send a second copy.
+      case Dedupe.claim(sender, item["client_id"], item["msg_id"], my_thread) do
+        {:existing, msg_id, thread_key} ->
+          get(sender, thread_key, msg_id)
+
+        :new ->
+          keep = History.keep?(sender, my_thread)
+
+          result =
+            with :ok <- write_outbox(sender, my_thread, item, [to_did]),
+                 :ok <- Threads.touch(sender, my_thread, %{"kind" => "dm", "peer_did" => to_did}, item, keep: keep),
+                 {:ok, report} <-
+                   Delivery.deliver([to_did], item,
+                     thread: Key.dm_thread(sender),
+                     thread_info: %{"kind" => "dm", "peer_did" => sender}
+                   ) do
+              message = view(Map.merge(item, %{"thread_key" => my_thread, "status" => status(report)}), "out", nil)
+              sync_own(sender, my_thread, message, opts[:origin_device])
+              {:ok, message}
+            end
+
+          # Not sent: free the client_id so the client can retry.
+          with {:error, _} <- result, do: Dedupe.release(sender, item["client_id"])
+          result
       end
     end
+  end
+
+  @doc """
+  The sender's OTHER devices: a live "message" (direction out) and a
+  waiting row each, so every device of the sender shows what was sent.
+  """
+  def sync_own(sender, thread_key, message, origin_device) do
+    Sync.add_own(sender, Key.record(thread_key, message["id"]), thread_key, message["id"], origin_device)
+    PRZMAWeb.ChatChannel.push_to(sender, "message", Map.put(message, "origin_device", origin_device))
+    :ok
   end
 
   @doc "Builds a message item. Shared with Przma.Circle.Messages."
@@ -54,8 +86,9 @@ defmodule Przma.Chat.Messages do
         {:error, :message_too_long}
 
       true ->
-        {:ok,
-         Map.merge(
+        # attachment: size from the sender's CAS ledger, limit by plan (Przma.Chat.Media)
+        with {:ok, media} <- Media.check(sender, attrs) do
+          {:ok,
            %{
              "msg_id" => Key.message_id(),
              "activity_type" => activity_type,
@@ -67,20 +100,25 @@ defmodule Przma.Chat.Messages do
              "object_mime" => attrs[:object_mime],
              "client_id" => attrs[:client_id],
              "sent_at" => System.os_time(:microsecond)
-           },
-           extra
-         )}
+           }
+           |> Map.merge(media)
+           |> Map.merge(extra)}
+        end
     end
   end
 
-  @doc "Writes the sender's own outbox copy."
+  @doc """
+  Writes the sender's own outbox copy. With history OFF for this chat
+  (Przma.Chat.History) the copy is not saved in the sender's vault.
+  """
   def write_outbox(sender, thread_key, item, to_dids) do
     Store.put(
       sender,
       "chat",
       "outbox",
       Key.record(thread_key, item["msg_id"]),
-      Map.merge(item, %{"thread_key" => thread_key, "to_dids" => to_dids, "status" => "sent"})
+      Map.merge(item, %{"thread_key" => thread_key, "to_dids" => to_dids, "status" => "sent"}),
+      persist: History.keep?(sender, thread_key)
     )
   end
 
@@ -92,10 +130,11 @@ defmodule Przma.Chat.Messages do
 
     with {:ok, received} <- box(did, "inbox", thread_key, opts),
          {:ok, sent} <- box(did, "outbox", thread_key, opts) do
-      last_read = last_read_id(did, thread_key)
+      thread = thread_doc(did, thread_key)
+      last_read = thread["last_read_id"]
 
       items =
-        (Enum.map(received, &view(&1, "in", last_read)) ++ Enum.map(sent, &view(&1, "out", last_read)))
+        (Enum.map(received, &view(&1, "in", last_read)) ++ Enum.map(sent, &(&1 |> view("out", nil) |> ticks(thread))))
         |> Enum.sort_by(& &1["id"], :desc)
         |> Enum.take(limit)
 
@@ -111,10 +150,11 @@ defmodule Przma.Chat.Messages do
     end
   end
 
-  @doc "Sent items of one thread, newest first."
+  @doc "Sent items of one thread, newest first (status = sent / delivered / read ticks)."
   def outbox(did, thread_key, opts \\ []) do
     with {:ok, rows} <- box(did, "outbox", thread_key, opts) do
-      {:ok, Enum.map(rows, &view(&1, "out", nil))}
+      thread = thread_doc(did, thread_key)
+      {:ok, Enum.map(rows, &(&1 |> view("out", nil) |> ticks(thread)))}
     end
   end
 
@@ -200,14 +240,40 @@ defmodule Przma.Chat.Messages do
 
   # ── shared helpers ───────────────────────────────────────────────────
 
-  @doc "Shapes a stored inbox/outbox document for the API."
+  @doc "Shapes a stored inbox/outbox document for the API (reactions gathered into a list)."
   def view(doc, direction, last_read) do
     msg_id = doc["msg_id"]
 
+    reactions =
+      for {"reaction_" <> _, %{"emoji" => emoji} = r} <- doc, is_binary(emoji),
+          do: %{"did" => r["did"], "emoji" => emoji, "at" => r["at"]}
+
     doc
+    |> Map.reject(fn {k, _v} -> String.starts_with?(k, "reaction_") end)
     |> Map.put("id", msg_id)
     |> Map.put("direction", direction)
     |> Map.put("read", direction == "out" or (is_binary(last_read) and msg_id <= last_read))
+    |> Map.put("reactions", Enum.sort_by(reactions, & &1["at"]))
+  end
+
+  # WhatsApp ticks for my sent messages, from my chat-list row (Przma.Chat.Receipts).
+  defp ticks(%{"status" => "deleted"} = message, _thread), do: message
+
+  defp ticks(%{"id" => id} = message, thread) when is_binary(id) do
+    cond do
+      is_binary(thread["peer_read_id"]) and id <= thread["peer_read_id"] -> Map.put(message, "status", "read")
+      is_binary(thread["peer_delivered_id"]) and id <= thread["peer_delivered_id"] -> Map.put(message, "status", "delivered")
+      true -> message
+    end
+  end
+
+  defp ticks(message, _thread), do: message
+
+  defp thread_doc(did, thread_key) do
+    case Threads.get_view(did, thread_key) do
+      {:ok, thread} -> thread
+      _ -> %{}
+    end
   end
 
   defp box(did, box, thread_key, opts) do
@@ -224,7 +290,8 @@ defmodule Przma.Chat.Messages do
              limit: limit(opts) + 20,
              descending: true
            ) do
-      {:ok, rows |> Enum.reject(&(&1["status"] == "deleted")) |> Enum.take(limit(opts))}
+      # rows without msg_id are reaction-only stubs of a copy that never arrived
+      {:ok, rows |> Enum.reject(&(&1["status"] == "deleted" or not is_binary(&1["msg_id"]))) |> Enum.take(limit(opts))}
     end
   end
 

@@ -16,6 +16,9 @@ defmodule PRZMAWeb.Graphql.Types.CircleTypes do
     field :invite_code, :string
     field :join_approval_required, :boolean
     field :max_members, :integer
+    @desc "false: nobody can join as audience, a full circle refuses new joiners"
+    field :allow_audience, :boolean
+    field :max_audience, :integer
     field :status, :string
     @desc "owner | admin | member | restricted | audience"
     field :my_role, :string
@@ -118,7 +121,10 @@ defmodule PRZMAWeb.Graphql.Types.CircleTypes do
       arg :name, non_null(:string)
       arg :visibility, :string
       arg :join_approval_required, :boolean
+      @desc "Capped by the owner's plan (free 50, premium 256, business 1024)"
       arg :max_members, :integer
+      arg :allow_audience, :boolean
+      arg :max_audience, :integer
       resolve &CircleResolver.create/2
     end
 
@@ -129,6 +135,8 @@ defmodule PRZMAWeb.Graphql.Types.CircleTypes do
       arg :visibility, :string
       arg :join_approval_required, :boolean
       arg :max_members, :integer
+      arg :allow_audience, :boolean
+      arg :max_audience, :integer
       resolve &CircleResolver.update/2
     end
 
@@ -140,6 +148,8 @@ defmodule PRZMAWeb.Graphql.Types.CircleTypes do
 
     field :join_circle, :circle_join_result do
       arg :invite_code, non_null(:string)
+      @desc "true = join as read-only audience (read and react, cannot send)"
+      arg :as_audience, :boolean
       resolve &CircleResolver.join/2
     end
 
@@ -180,6 +190,13 @@ defmodule PRZMAWeb.Graphql.Types.CircleTypes do
       resolve &CircleResolver.mute/2
     end
 
+    @desc "Owner / admin: a muted (restricted) member can send again."
+    field :unmute_member, :circle_member do
+      arg :circle_id, non_null(:string)
+      arg :member_did, non_null(:string)
+      resolve &CircleResolver.unmute/2
+    end
+
     @desc "Owner only. role: admin | member | restricted | audience"
     field :update_member_role, :circle_member do
       arg :circle_id, non_null(:string)
@@ -201,6 +218,10 @@ defmodule PRZMAWeb.Graphql.Types.CircleTypes do
       arg :object_name, :string
       arg :object_mime, :string
       arg :client_id, :string
+      @desc "Audio / video length (client)"
+      arg :duration_ms, :integer
+      @desc "true = voice note"
+      arg :voice, :boolean
       resolve &CircleResolver.send_message/2
     end
 

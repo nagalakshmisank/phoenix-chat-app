@@ -38,6 +38,22 @@ defmodule PRZMAWeb.Graphql.Types.ChatTypes do
     field :read, :boolean
     @desc "Live pushes only: true when the chat is muted or the category is switched off"
     field :silent, :boolean
+    @desc "image | audio | video | document (attachments)"
+    field :media_type, :string
+    field :object_size_bytes, :integer
+    field :duration_ms, :integer
+    @desc "true = voice note"
+    field :voice, :boolean
+    @desc "Emoji reactions, one per person"
+    field :reactions, list_of(:reaction)
+    @desc "My own message sent from another device: the device that sent it"
+    field :origin_device, :string
+  end
+
+  object :reaction do
+    field :did, :string
+    field :emoji, :string
+    field :at, :integer
   end
 
   @desc "One row of the chat list."
@@ -57,6 +73,17 @@ defmodule PRZMAWeb.Graphql.Types.ChatTypes do
     field :last_read_id, :string
     field :muted, :boolean
     field :muted_until, :integer
+    @desc "true: this chat's messages are saved in my vault (setChatHistory)"
+    field :keep_history, :boolean
+    @desc "Ticks: my sent messages up to this id reached the other person (2 ticks)"
+    field :peer_delivered_id, :string
+    @desc "Ticks: my sent messages up to this id were read (blue ticks)"
+    field :peer_read_id, :string
+    @desc "Pinned to the top of my chat list"
+    field :pinned, :boolean
+    field :pinned_at, :integer
+    @desc "Messages pinned in this chat (both people see them)"
+    field :pinned_msg_ids, list_of(:string)
   end
 
   object :message_status do
@@ -129,6 +156,10 @@ defmodule PRZMAWeb.Graphql.Types.ChatTypes do
       arg :object_name, :string
       arg :object_mime, :string
       arg :client_id, :string
+      @desc "Audio / video length (client)"
+      arg :duration_ms, :integer
+      @desc "true = voice note"
+      arg :voice, :boolean
       resolve &ChatResolver.send_message/2
     end
 

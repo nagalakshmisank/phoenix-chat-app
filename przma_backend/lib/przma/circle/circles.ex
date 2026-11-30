@@ -37,7 +37,10 @@ defmodule Przma.Circle.Circles do
       "follower_count" => 0,
       "invite_code" => code,
       "join_approval_required" => opts[:join_approval_required] != false,
-      "max_members" => max_members(opts[:max_members]),
+      # member / audience caps follow the owner's plan (Przma.Chat.Limits)
+      "max_members" => max_members(owner, opts[:max_members]),
+      "allow_audience" => opts[:allow_audience] != false,
+      "max_audience" => max_audience(owner, opts[:max_audience]),
       "status" => "active"
     }
 
@@ -110,7 +113,9 @@ defmodule Przma.Circle.Circles do
         |> put_change("name", attrs[:name] && clean_name(attrs[:name]))
         |> put_change("visibility", attrs[:visibility] in ~w(public private) && attrs[:visibility])
         |> put_bool("join_approval_required", attrs[:join_approval_required])
-        |> put_change("max_members", attrs[:max_members] && max_members(attrs[:max_members]))
+        |> put_change("max_members", attrs[:max_members] && max_members(owner, attrs[:max_members]))
+        |> put_bool("allow_audience", attrs[:allow_audience])
+        |> put_change("max_audience", attrs[:max_audience] && max_audience(owner, attrs[:max_audience]))
 
       with :ok <- Store.put(owner, "circle", "circles", circle_id, changes),
            :ok <- sync_index(Map.merge(circle, changes)) do
@@ -218,8 +223,17 @@ defmodule Przma.Circle.Circles do
     end
   end
 
-  defp max_members(n) when is_integer(n) and n >= 1, do: min(n, 256)
-  defp max_members(_), do: 256
+  # Plan caps: free 50 / premium 256 / business 1024 members, and
+  # 500 / 5000 / 50000 audience (env CHAT_GROUP_MEMBERS_<PLAN>, CHAT_GROUP_AUDIENCE_<PLAN>).
+  defp max_members(owner, n) do
+    cap = Przma.Chat.Limits.get_for(owner, :group_members)
+    if is_integer(n) and n >= 1, do: min(n, cap), else: cap
+  end
+
+  defp max_audience(owner, n) do
+    cap = Przma.Chat.Limits.get_for(owner, :group_audience)
+    if is_integer(n) and n >= 0, do: min(n, cap), else: cap
+  end
 
   defp put_change(map, _key, nil), do: map
   defp put_change(map, _key, false), do: map

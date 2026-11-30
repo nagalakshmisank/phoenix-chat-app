@@ -3,6 +3,7 @@ defmodule Przma.Notify.Publisher do
   Pushes live events to connected clients through GraphQL subscriptions:
 
       notificationReceived        topic "user:<did>"      (one per user)
+      chat channel event "message" topic "chat:<did>"     (PRZMAWeb.ChatChannel)
       circleEvent(circleId: ..)   topic "circle:<id>"     (members of a circle)
 
   Live push is a convenience on top of the stored data — a failure here
@@ -11,7 +12,12 @@ defmodule Przma.Notify.Publisher do
 
   require Logger
 
-  def notify(did, item), do: publish(item, notification_received: "user:" <> did)
+  def notify(did, item) do
+    # chat channel ("chat:<did>", PRZMAWeb.ChatChannel) and the GraphQL
+    # subscription, so both kinds of client get it live
+    PRZMAWeb.ChatChannel.push_to(did, "message", item)
+    publish(item, notification_received: "user:" <> did)
+  end
 
   def circle_event(circle_id, event, payload \\ %{}) do
     data =
