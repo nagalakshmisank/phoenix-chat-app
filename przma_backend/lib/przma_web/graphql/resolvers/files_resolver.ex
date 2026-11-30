@@ -13,8 +13,9 @@ defmodule PRZMAWeb.Graphql.Resolvers.FilesResolver do
   STORAGE: file metadata and the CAS ledger are Lance rows
   (files/{space}/index.lance, files/cas/cas_meta.lance) reached
   through PzdbConnector -> BackendRouter -> LanceDocAdapter. Bytes are
-  in S3 ({did}/files/cas/…). Public uploads are also copied to Postgres;
-  the upload results report that as `commons`.
+  in S3 ({did}/files/cas/…). Each indexed file is also counted in the
+  Postgres index table (cas_catalogue); the upload results report that
+  as `commons`.
   """
 
   alias Przma.Vault.{CasMeta, Files}
@@ -118,11 +119,11 @@ defmodule PRZMAWeb.Graphql.Resolvers.FilesResolver do
     end
   end
 
+  def commons_cas_status(_args, _resolution), do: {:error, "unauthorized"}
+
   @doc "The caller's own row of the index table (counts and pointers)."
   def my_catalogue(_args, %{context: %{did: did}}) when is_binary(did), do: Przma.CommonsCas.Catalogue.get(did)
   def my_catalogue(_args, _resolution), do: {:error, "unauthorized"}
-
-  def commons_cas_status(_args, _resolution), do: {:error, "unauthorized"}
 
   defp actor(context), do: %{did: context.did, origin_instance_id: nil, portable_grant: nil, roles: context.roles}
 
