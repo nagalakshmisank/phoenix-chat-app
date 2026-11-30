@@ -164,11 +164,11 @@ defmodule Przma.CommonsCas.Catalogue do
 
   # s3://<user bucket>/did_przma_x/files/public/index.lance
   defp location(did, "files", space),
-    do: LanceDocPath.location(%PzdbUri{did: did, namespace: "files", space: space, table: "index"})
+    do: LanceDocPath.location(%PzdbUri{transport: :s3, tenant_id: nil, did: did, namespace: "files", space: space, table: "index"})
 
   # s3://<user bucket>/did_przma_x/files/shares/family.lance
   defp location(did, "shares", kind),
-    do: LanceDocPath.location(%PzdbUri{did: did, namespace: "files", space: "shares", table: kind})
+    do: LanceDocPath.location(%PzdbUri{transport: :s3, tenant_id: nil, did: did, namespace: "files", space: "shares", table: kind})
 
   defp name(did), do: String.replace_prefix(did, "did:przma:", "")
 

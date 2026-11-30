@@ -16,7 +16,7 @@ defmodule PRZMAWeb.Endpoint do
   plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint]
 
   plug Plug.Parsers,
-    parsers: [:urlencoded, :multipart, :json],
+    parsers: [:urlencoded, {:multipart, length: 520_000_000}, :json],
     pass: ["application/json"],
     json_decoder: Phoenix.json_library()
 
@@ -24,4 +24,3 @@ defmodule PRZMAWeb.Endpoint do
   plug Plug.Head
   plug Plug.Session, @session_options
   plug PRZMAWeb.Router
-end
