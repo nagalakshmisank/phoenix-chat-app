@@ -1,11 +1,11 @@
 defmodule PRZMAWeb.DemoController do
   @moduledoc """
-  DEMO ONLY. Serves the demo console and exchanges username/password for a
-  Keycloak token on the server side, so the browser never sees the client
-  secret and no CORS setup is needed.
+  DEMO ONLY. Serves the demo console and exchanges username/password (and
+  refresh tokens) for Keycloak tokens on the server side, so the browser
+  never sees the client secret and no CORS setup is needed.
 
   Off unless DEMO_MODE=true. Needs KC_CLIENT_ID and KC_CLIENT_SECRET in the
-  server's environment. Remove the route before any real deployment.
+  server's environment. Remove the routes before any real deployment.
   """
   use PRZMAWeb, :controller
 
@@ -20,9 +20,26 @@ defmodule PRZMAWeb.DemoController do
   end
 
   def login(conn, %{"username" => user, "password" => pass}) when is_binary(user) and is_binary(pass) do
+    token(conn, [{"grant_type", "password"}, {"username", user}, {"password", pass}])
+  end
+
+  def login(conn, _), do: conn |> put_status(400) |> json(%{error: "username and password required"})
+
+  @doc """
+  New access token from a refresh token. The Keycloak session (sid) stays
+  the same, so the live chat socket accepts it ("refresh_token" event)
+  and stays open.
+  """
+  def refresh(conn, %{"refresh_token" => rt}) when is_binary(rt) do
+    token(conn, [{"grant_type", "refresh_token"}, {"refresh_token", rt}])
+  end
+
+  def refresh(conn, _), do: conn |> put_status(400) |> json(%{error: "refresh_token required"})
+
+  defp token(conn, grant) do
     with true <- enabled?(),
          {:ok, client_id, secret} <- client(),
-         {:ok, status, body} <- token_request(client_id, secret, user, pass) do
+         {:ok, status, body} <- token_request([{"client_id", client_id}, {"client_secret", secret} | grant]) do
       conn |> put_status(status) |> put_resp_content_type("application/json") |> send_resp(status, body)
     else
       false -> send_resp(conn, 404, "not found")
@@ -30,8 +47,6 @@ defmodule PRZMAWeb.DemoController do
       {:error, reason} -> conn |> put_status(502) |> json(%{error: "keycloak unreachable: #{inspect(reason)}"})
     end
   end
-
-  def login(conn, _), do: conn |> put_status(400) |> json(%{error: "username and password required"})
 
   defp enabled?, do: System.get_env("DEMO_MODE") == "true"
 
@@ -48,18 +63,8 @@ defmodule PRZMAWeb.DemoController do
     "#{base}/realms/#{realm}/protocol/openid-connect/token"
   end
 
-  defp token_request(client_id, secret, user, pass) do
-    form =
-      {:form,
-       [
-         {"client_id", client_id},
-         {"client_secret", secret},
-         {"grant_type", "password"},
-         {"username", user},
-         {"password", pass}
-       ]}
-
-    case :hackney.post(token_url(), [], form, [:with_body, recv_timeout: 10_000]) do
+  defp token_request(fields) do
+    case :hackney.post(token_url(), [], {:form, fields}, [:with_body, recv_timeout: 10_000]) do
       {:ok, status, _headers, body} -> {:ok, status, body}
       {:error, reason} -> {:error, reason}
     end
