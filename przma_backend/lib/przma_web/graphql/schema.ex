@@ -63,10 +63,18 @@ defmodule PRZMAWeb.Graphql.Schema do
       resolve &ProfileResolver.show/2
     end
 
+    @desc "Files of one space. ownerDid = another user: only their \"public\" space is readable (Commons)."
     field :files, list_of(:file_metadata) do
       arg :space, :string
       arg :owner_did, :string
       resolve &FilesResolver.list/2
+    end
+
+    @desc "Commons feed: public files of all PRZMA users, newest first. before = createdAt of the last item, for the next page."
+    field :commons_files, list_of(:commons_file) do
+      arg :limit, :integer
+      arg :before, :integer
+      resolve &FilesResolver.commons_files/2
     end
 
     @desc "Postgres commons CAS check: \"ok: N rows\" or \"error: …\" (connection / table problems)."

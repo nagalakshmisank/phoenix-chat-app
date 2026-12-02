@@ -9,6 +9,20 @@ defmodule PRZMAWeb.Graphql.Types.FilesTypes do
     field :content_cas, :string
     field :space, :string
     field :created_at, :integer
+    @desc "DID of the user whose vault holds this file"
+    field :owner_did, :string
+  end
+
+  @desc "One file in the Commons feed (public files of all users). Download with blobDownloadUrl(ownerDid, hash: contentCas, space: \"public\")."
+  object :commons_file do
+    field :id, :string
+    field :name, :string
+    field :mime_type, :string
+    field :size_bytes, :integer
+    field :content_cas, :string
+    field :created_at, :integer
+    field :owner_did, :string
+    field :owner_name, :string
   end
 
   @desc "commons: Postgres copy of the CAS metadata — \"replicated\" (public), \"skipped\" (private/personal) or \"failed: …\"."

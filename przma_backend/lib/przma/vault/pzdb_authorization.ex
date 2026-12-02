@@ -10,6 +10,14 @@ defmodule Przma.Vault.PzdbAuthorization do
        (personal_space?/1 — false for "personal", true otherwise),
        and if so, does a live grant cover the needed verb?
 
+  Commons rule (step 3, before the grant lookup): a READ of
+  files/public by a local signed-in user is allowed without a grant —
+  public files are visible to every PRZMA user, like a forum post.
+  Writes to someone else's public space still need the owner. Only
+  registered, active users reach this code: Przma.Authz refuses every
+  API call from anyone else first. Federated actors still need a
+  portable grant.
+
   "Personal" is a property of a SPACE value, checked as one branch
   inside step 3 — not a separate function, not a separate code path.
   A "personal" space differs from "private"/"public" ONLY in that step
@@ -70,6 +78,11 @@ defmodule Przma.Vault.PzdbAuthorization do
       NamespacePolicy.internal_space?(uri.space) ->
         {:error, :internal_space_owner_only}
 
+      # Commons: anyone signed in on this instance may READ files/public.
+      operation == :read and local_actor?(actor) and
+          NamespacePolicy.public_readable?(uri.namespace, uri.space) ->
+        :ok
+
       true ->
         with {:ok, scope} <- resolve_scope(uri),
              verb <- NamespacePolicy.verb_for(uri.namespace, operation) do
@@ -77,6 +90,13 @@ defmodule Przma.Vault.PzdbAuthorization do
         end
     end
   end
+
+  # A request from this instance (not over federation) by a real user DID.
+  defp local_actor?(%{did: did} = actor) when is_binary(did) do
+    Map.get(actor, :origin_instance_id) == nil and String.starts_with?(did, "did:")
+  end
+
+  defp local_actor?(_actor), do: false
 
   # The ONLY exception to a "personal" space's otherwise-absolute
   # owner-only rule: a live MemorialAccessGrant (session 6 — memorial

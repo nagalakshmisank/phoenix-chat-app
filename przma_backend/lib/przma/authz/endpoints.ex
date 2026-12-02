@@ -52,6 +52,7 @@ defmodule Przma.Authz.Endpoints do
     {@q, "files", "files:rw", nil, 120},
     {@q, "commonsCasStatus", "files:rw", nil, 30},
     {@q, "myCatalogue", "files:rw", nil, 60},
+    {@q, "commonsFiles", "files:rw", nil, 60},
     {@q, "casMeta", "files:rw", nil, 120},
     {@q, "blobDownloadUrl", "files:rw", nil, 120},
     {@m, "uploadFile", "files:rw", "files.upload", 30},

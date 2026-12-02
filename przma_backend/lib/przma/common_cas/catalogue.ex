@@ -85,6 +85,22 @@ defmodule Przma.CommonsCas.Catalogue do
     e -> {:error, Exception.message(e)}
   end
 
+  @doc """
+  Users who have public files (public_count > 0), most recently updated
+  first — used by the Commons feed to know whose files/public catalogue
+  to read. [%{did, name, public_count}]
+  """
+  def public_owners(limit \\ 100) do
+    sql = "SELECT did, name, public_count FROM cas_catalogue WHERE public_count > 0 ORDER BY updated_at DESC LIMIT $1"
+
+    case Repo.query(sql, [min(max(limit, 1), 500)]) do
+      {:ok, %{rows: rows}} -> {:ok, Enum.map(rows, fn [did, name, n] -> %{did: did, name: name, public_count: n} end)}
+      {:error, e} -> {:error, error_text(e)}
+    end
+  rescue
+    e -> {:error, Exception.message(e)}
+  end
+
   @doc "Quick connectivity/table check: {:ok, row_count} or {:error, reason}."
   def health do
     case Repo.query("SELECT count(*) FROM cas_catalogue", []) do

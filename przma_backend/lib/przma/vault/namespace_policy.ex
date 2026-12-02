@@ -47,6 +47,20 @@ defmodule Przma.Vault.NamespacePolicy do
 
   @internal_spaces ["cas"]
 
+  # Commons: the "public" space of these namespaces may be READ by any
+  # signed-in PRZMA user (like posting a file in a forum). Writes stay
+  # owner-only. Only "files" for now — other namespaces' "public" spaces
+  # (social, circle) keep the normal owner/grant rule.
+  @public_read_namespaces ["files"]
+  @public_space "public"
+
+  @doc """
+  Whether any signed-in local user may READ this namespace's space
+  without a grant. True only for files/public (the Commons).
+  """
+  @spec public_readable?(namespace :: String.t(), space :: String.t()) :: boolean()
+  def public_readable?(namespace, space), do: space == @public_space and namespace in @public_read_namespaces
+
   @doc """
   Internal folders that are not user spaces — "cas" holds a user's
   content-addressed ledger (files:cas:cas_meta:{hash}). Owner-only,

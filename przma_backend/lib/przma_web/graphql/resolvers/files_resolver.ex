@@ -111,6 +111,22 @@ defmodule PRZMAWeb.Graphql.Resolvers.FilesResolver do
     end
   end
 
+  @doc "Commons feed — public files of every user, newest first."
+  def commons_files(args, %{context: context}) do
+    opts = [limit: Map.get(args, :limit, 50)] ++ if(args[:before], do: [before: args.before], else: [])
+
+    case Files.commons_feed(actor(context), context.tenant_uuid, opts) do
+      {:ok, rows} ->
+        {:ok,
+         Enum.map(rows, fn row ->
+           row |> normalize_file() |> Map.merge(%{owner_did: row["owner_did"], owner_name: row["owner_name"]})
+         end)}
+
+      {:error, reason} ->
+        {:error, inspect(reason)}
+    end
+  end
+
   @doc "Postgres index table check (cas_catalogue: one row per user)."
   def commons_cas_status(_args, %{context: %{did: did}}) when is_binary(did) do
     case Przma.CommonsCas.Catalogue.health() do
@@ -160,7 +176,8 @@ defmodule PRZMAWeb.Graphql.Resolvers.FilesResolver do
       size_bytes: row["size_bytes"],
       content_cas: row["content_cas"],
       space: row["space"],
-      created_at: row["created_at"]
+      created_at: row["created_at"],
+      owner_did: row["did"]
     }
   end
 end
