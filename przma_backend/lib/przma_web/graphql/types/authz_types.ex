@@ -4,7 +4,7 @@ defmodule PRZMAWeb.Graphql.Types.AuthzTypes do
 
     queries    myAccess, mySessions, myAccessKeys,
                adminAccount, adminSecurityEvents            (admin:*)
-    mutations  revokeMySession, createAccessKey, revokeAccessKey,
+    mutations  revokeMySession, changeMyPlan, createAccessKey, revokeAccessKey,
                adminSetPlan, adminSetAccountStatus, adminRevokeSessions,
                adminGrantFeature, adminMigrateStorage       (admin:*)
 
@@ -137,6 +137,12 @@ defmodule PRZMAWeb.Graphql.Types.AuthzTypes do
     field :revoke_my_session, :boolean do
       arg :sid, non_null(:string)
       resolve &AuthzResolver.revoke_my_session/2
+    end
+
+    @desc "Switch my own plan: free | premium | business. No payment or approval step yet; same effect as adminSetPlan for me."
+    field :change_my_plan, :plan_change_result do
+      arg :plan, non_null(:string)
+      resolve &AuthzResolver.change_my_plan/2
     end
 
     @desc "Creates an access key (X-API-Key). scopes must be ones I have; days up to my role's limit."

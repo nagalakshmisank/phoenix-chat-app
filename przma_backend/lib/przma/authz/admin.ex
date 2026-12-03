@@ -39,8 +39,12 @@ defmodule Przma.Authz.Admin do
     )
   end
 
-  @doc "Changes a user's plan (and with it role, quota, features, storage tier)."
-  def set_plan(admin_did, did, plan_code) do
+  @doc """
+  Changes a user's plan (and with it role, quota, features, storage tier).
+  opts[:source] is written to the audit row: "admin" (default) for
+  adminSetPlan, "self_service" for changeMyPlan (Przma.Authz.PlanChange).
+  """
+  def set_plan(admin_did, did, plan_code, opts \\ []) do
     with {:ok, %{} = old} <- one_account(did),
          {:ok, %{} = plan} <-
            Db.one("SELECT code, default_role, storage_quota_bytes, storage_tier FROM przma_authz.plans WHERE code = $1 AND active", [plan_code])
@@ -101,7 +105,12 @@ defmodule Przma.Authz.Admin do
               target_type: "account",
               target_id: did,
               before: %{plan: old.plan_code},
-              after: %{plan: plan.code, role: plan.default_role, quota_bytes: plan.storage_quota_bytes}
+              after: %{
+                plan: plan.code,
+                role: plan.default_role,
+                quota_bytes: plan.storage_quota_bytes,
+                source: Keyword.get(opts, :source, "admin")
+              }
             })
 
           :ok

@@ -37,6 +37,7 @@ defmodule Przma.Authz.Endpoints do
     {@q, "myAccess", "profile:rw", nil, 120},
     {@q, "mySessions", "profile:rw", nil, 60},
     {@m, "revokeMySession", "profile:rw", nil, 30},
+    {@m, "changeMyPlan", "profile:rw", nil, 5},
     {@q, "myAccessKeys", "keys:manage", "keys.access_keys", 60},
     {@m, "createAccessKey", "keys:manage", "keys.access_keys", 10},
     {@m, "revokeAccessKey", "keys:manage", "keys.access_keys", 30},

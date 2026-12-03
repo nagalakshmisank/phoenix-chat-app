@@ -5,7 +5,7 @@ defmodule PRZMAWeb.Graphql.Resolvers.AuthzResolver do
   access keys: keys:manage, admin*: admin:*); these only do the work.
   """
 
-  alias Przma.Authz.{AccessKeys, Admin, Profile, Sessions}
+  alias Przma.Authz.{AccessKeys, Admin, PlanChange, Profile, Sessions}
 
   # ── own access ────────────────────────────────────────────────────────
 
@@ -40,6 +40,12 @@ defmodule PRZMAWeb.Graphql.Resolvers.AuthzResolver do
 
   def revoke_my_session(%{sid: sid}, %{context: %{did: did}}) when is_binary(did),
     do: Sessions.revoke(did, sid) |> errors()
+
+  @doc "changeMyPlan: the caller switches their own plan (no payment / approval yet)."
+  def change_my_plan(%{plan: plan}, %{context: %{did: did}}) when is_binary(did),
+    do: PlanChange.change_my_plan(did, plan) |> errors()
+
+  def change_my_plan(_, _), do: {:error, "unauthorized"}
 
   # ── access keys ───────────────────────────────────────────────────────
 
