@@ -44,6 +44,39 @@ defmodule PRZMAWeb.Graphql.Types.CircleTypes do
     field :status, :string
   end
 
+  @desc "A shareable join link of a circle. url = {PRZMA_APP_URL}/join/{code}."
+  object :circle_invite_link do
+    field :code, :string
+    field :url, :string
+    field :circle_id, :string
+    @desc "microseconds since 1970 (UTC)"
+    field :expires_at, :integer
+    @desc "null = unlimited"
+    field :max_uses, :integer
+    field :uses, :integer
+    @desc "true = everyone joining with this link joins as read-only audience"
+    field :as_audience, :boolean
+    @desc "active | revoked | closed"
+    field :status, :string
+    field :created_by, :string
+    field :created_at, :integer
+  end
+
+  @desc "What an invite code opens, shown BEFORE joining."
+  object :circle_invite_preview do
+    field :code, :string
+    field :circle_id, :string
+    field :name, :string
+    field :visibility, :string
+    field :member_count, :integer
+    field :audience_count, :integer
+    @desc "true = joining creates a request the owner / admin approves"
+    field :join_approval_required, :boolean
+    field :as_audience, :boolean
+    field :expires_at, :integer
+    field :owner_name, :string
+  end
+
   object :circle_join_result do
     field :circle_id, :string
     @desc "active = you are in; pending = waiting for approval"
@@ -110,6 +143,18 @@ defmodule PRZMAWeb.Graphql.Types.CircleTypes do
     end
 
     @desc "Public circles anyone can follow."
+    @desc "Invite links of a circle (owner / admin)."
+    field :circle_invite_links, list_of(:circle_invite_link) do
+      arg :circle_id, non_null(:string)
+      resolve &CircleResolver.invite_links/2
+    end
+
+    @desc "What an invite code / link opens (name, members, approval), before joining. Any signed-in user."
+    field :circle_invite_preview, :circle_invite_preview do
+      arg :code, non_null(:string)
+      resolve &CircleResolver.invite_preview/2
+    end
+
     field :discover_circles, list_of(:public_circle) do
       arg :limit, :integer
       resolve &CircleResolver.discover/2
@@ -144,6 +189,22 @@ defmodule PRZMAWeb.Graphql.Types.CircleTypes do
     field :delete_circle, :circle_status do
       arg :circle_id, non_null(:string)
       resolve &CircleResolver.delete/2
+    end
+
+    @desc "Create a shareable join link (owner / admin). Default expiry 168 h (max 720 h); maxUses empty = unlimited."
+    field :create_circle_invite_link, :circle_invite_link do
+      arg :circle_id, non_null(:string)
+      arg :expires_in_hours, :integer
+      arg :max_uses, :integer
+      arg :as_audience, :boolean
+      resolve &CircleResolver.create_invite_link/2
+    end
+
+    @desc "Stop an invite link from working (owner / admin)."
+    field :revoke_circle_invite_link, :circle_invite_link do
+      arg :circle_id, non_null(:string)
+      arg :code, non_null(:string)
+      resolve &CircleResolver.revoke_invite_link/2
     end
 
     field :join_circle, :circle_join_result do

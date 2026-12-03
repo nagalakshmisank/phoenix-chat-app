@@ -31,7 +31,10 @@ defmodule PRZMAWeb.Graphql.Types.FilesTypes do
     field :content_cas, :string
     field :ref_count, :integer
     field :space, :string
+    @desc "catalogued | skipped | duplicate (same content already in this space: the existing file is returned)"
     field :commons, :string
+    @desc "true = this content was already in the space; fileId is the existing file and nothing new was stored"
+    field :duplicate, :boolean
   end
 
   @desc "Content-only upload result — old REST POST /sync/blob equivalent. No file_id yet: no index row was written, just bytes + the CAS ledger bump."

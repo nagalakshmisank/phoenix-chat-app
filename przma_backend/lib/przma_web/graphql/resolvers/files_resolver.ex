@@ -162,7 +162,7 @@ defmodule PRZMAWeb.Graphql.Resolvers.FilesResolver do
 
   defp decode_files(raw) do
     case Jason.decode(raw) do
-      {:ok, decoded} when is_list(decoded) -> Enum.map(decoded, &normalize_file/1)
+      {:ok, decoded} when is_list(decoded) -> decoded |> Files.unique_by_content() |> Enum.map(&normalize_file/1)
       {:ok, decoded} when is_map(decoded) -> [normalize_file(decoded)]
       _ -> []
     end

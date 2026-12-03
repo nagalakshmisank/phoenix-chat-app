@@ -31,7 +31,7 @@ defmodule Przma.Vault.Files do
   require Logger
 
   alias Przma.CommonsCas.Catalogue
-  alias Przma.Vault.{Cas, CasMeta, PzdbConnector, PzdbUri}
+  alias Przma.Vault.{Cas, CasMeta, PzdbAuthorization, PzdbConnector, PzdbUri}
 
   @namespace "files"
   @table "index"
@@ -46,7 +46,7 @@ defmodule Przma.Vault.Files do
   @type upload_result :: %{
           file_id: String.t(),
           content_cas: String.t(),
-          ref_count: non_neg_integer(),
+          ref_count: non_neg_integer() | nil,
           commons: String.t()
         }
 
@@ -63,7 +63,11 @@ defmodule Przma.Vault.Files do
     size_bytes = byte_size(bytes)
     mime_type = metadata[:content_type] || "application/octet-stream"
 
-    with {:ok, content_cas} <- Cas.put(actor, uri, bytes) do
+    # Same content already in this space -> return that file, add nothing
+    # (CAS stores the bytes once; this keeps the FILE LIST free of copies).
+    with :ok <- PzdbAuthorization.authorize(actor, uri, :write),
+         :none <- existing_file(actor, uri, Cas.hash(bytes)),
+         {:ok, content_cas} <- Cas.put(actor, uri, bytes) do
       ref_count = record_cas_meta(actor, tenant_uuid, owner_did, content_cas, size_bytes, space)
       count_new_storage(owner_did, ref_count, size_bytes)
       file_id = generate_file_id()
@@ -86,8 +90,11 @@ defmodule Przma.Vault.Files do
         # Vector search: index text/PDF files in the background (off unless SEARCH_AUTO_INDEX=true).
         Przma.Search.Indexer.index_file_async(owner_did, file_id, metadata.filename, mime_type, bytes, space)
 
-        {:ok, %{file_id: file_id, content_cas: content_cas, ref_count: ref_count, commons: commons}}
+        {:ok, %{file_id: file_id, content_cas: content_cas, ref_count: ref_count, commons: commons, duplicate: false}}
       end
+    else
+      {:duplicate, row} -> {:ok, duplicate_result(row)}
+      err -> err
     end
   end
 
@@ -106,11 +113,20 @@ defmodule Przma.Vault.Files do
     uri = build_pzdb_uri(tenant_uuid, owner_did, space)
     size_bytes = byte_size(bytes)
 
-    with {:ok, content_cas} <- Cas.put(actor, uri, bytes),
+    with :ok <- PzdbAuthorization.authorize(actor, uri, :write),
+         :none <- existing_file(actor, uri, Cas.hash(bytes)),
+         {:ok, content_cas} <- Cas.put(actor, uri, bytes),
          {:ok, ref_count} <- CasMeta.record(actor, tenant_uuid, owner_did, content_cas, size_bytes, space) do
       count_new_storage(owner_did, ref_count, size_bytes)
       # No index row yet (syncFileRecord writes it), so nothing to catalogue.
       {:ok, %{content_cas: content_cas, size_bytes: size_bytes, ref_count: ref_count, commons: "skipped"}}
+    else
+      # Already in this space: nothing new stored or counted.
+      {:duplicate, row} ->
+        {:ok, %{content_cas: row["content_cas"], size_bytes: row["size_bytes"] || size_bytes, ref_count: nil, commons: "duplicate"}}
+
+      err ->
+        err
     end
   end
 
@@ -143,9 +159,84 @@ defmodule Przma.Vault.Files do
     # A client re-syncing a record it already sent must not be counted twice.
     already_indexed = Keyword.get(opts, :file_id) != nil and indexed?(actor, uri, file_id)
 
-    with :ok <- PzdbConnector.write(actor, PzdbUri.to_string(uri), [row]) do
-      commons = if already_indexed, do: "skipped", else: Catalogue.file_added(owner_did, space, mime_type)
-      {:ok, %{file_id: file_id, commons: commons}}
+    # A new record for content that is already listed in this space is a
+    # duplicate: return the existing file instead of a second row.
+    duplicate =
+      if Keyword.get(opts, :file_id) == nil,
+        do: existing_file(actor, uri, content_cas),
+        else: :none
+
+    case duplicate do
+      {:duplicate, existing} ->
+        {:ok, %{file_id: existing["id"], commons: "duplicate"}}
+
+      _ ->
+        with :ok <- PzdbConnector.write(actor, PzdbUri.to_string(uri), [row]) do
+          commons = if already_indexed, do: "skipped", else: Catalogue.file_added(owner_did, space, mime_type)
+          {:ok, %{file_id: file_id, commons: commons}}
+        end
+    end
+  end
+
+  @doc """
+  Keeps one row per content hash (the newest). Rows written before the
+  duplicate check existed are hidden from lists this way; nothing is
+  deleted.
+  """
+  @spec unique_by_content([map()]) :: [map()]
+  def unique_by_content(rows) when is_list(rows) do
+    rows
+    |> Enum.sort_by(&(&1["created_at"] || 0), :desc)
+    |> Enum.uniq_by(fn r -> {r["owner_did"] || r["did"], r["content_cas"] || r["id"]} end)
+  end
+
+  @doc "One file row by id from `owner_did`'s `space` (decoded map), or {:error, :not_found}."
+  @spec get_file(PzdbConnector.actor(), String.t(), String.t(), String.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def get_file(actor, tenant_uuid, owner_did, file_id, space) do
+    uri = build_pzdb_uri(tenant_uuid, owner_did, space)
+
+    with {:ok, raw} <- PzdbConnector.read_by_id(actor, PzdbUri.to_string(uri), file_id),
+         [row | _] <- decode_rows(raw) do
+      {:ok, row}
+    else
+      [] -> {:error, :not_found}
+      {:error, _} -> {:error, :not_found}
+    end
+  end
+
+  @doc """
+  Puts an existing file of the owner into another of the owner's spaces
+  WITHOUT uploading the bytes again (used by "share to Commons"): a new
+  file row in `to_space`, the CAS ledger counts one more reference, the
+  index table counts the file. If that content is already in `to_space`,
+  the existing file is returned (duplicate: true).
+  """
+  @spec copy_to_space(PzdbConnector.actor(), String.t(), map(), String.t()) :: {:ok, map()} | {:error, term()}
+  def copy_to_space(%{did: owner_did} = actor, tenant_uuid, %{"content_cas" => cas} = file, to_space) do
+    uri = build_pzdb_uri(tenant_uuid, owner_did, to_space)
+    mime_type = file["mime_type"] || "application/octet-stream"
+
+    with :ok <- PzdbAuthorization.authorize(actor, uri, :write),
+         :none <- existing_file(actor, uri, cas) do
+      row = %{
+        id: generate_file_id(),
+        did: owner_did,
+        gid: tenant_uuid,
+        name: file["name"],
+        mime_type: mime_type,
+        size_bytes: file["size_bytes"] || 0,
+        content_cas: cas,
+        created_at: System.os_time(:microsecond)
+      }
+
+      with :ok <- PzdbConnector.write(actor, PzdbUri.to_string(uri), [row]) do
+        _ = record_cas_meta(actor, tenant_uuid, owner_did, cas, row.size_bytes, to_space)
+        commons = Catalogue.file_added(owner_did, to_space, mime_type)
+        {:ok, Map.merge(stringify(row), %{"space" => to_space, "commons" => commons, "duplicate" => false})}
+      end
+    else
+      {:duplicate, existing} -> {:ok, Map.merge(existing, %{"space" => to_space, "commons" => "duplicate", "duplicate" => true})}
+      err -> err
     end
   end
 
@@ -219,6 +310,7 @@ defmodule Przma.Vault.Files do
           {:ok, list} -> list
           _ -> []
         end)
+        |> unique_by_content()
         |> Enum.filter(fn r -> is_nil(before) or (r["created_at"] || 0) < before end)
         |> Enum.sort_by(&(&1["created_at"] || 0), :desc)
         |> Enum.take(limit)
@@ -275,6 +367,28 @@ defmodule Przma.Vault.Files do
   end
 
   defp decode_rows(_), do: []
+
+  # {:duplicate, row} when a row with this content hash is already listed
+  # in the space, :none otherwise (also :none when the list cannot be read,
+  # so a read hiccup never blocks an upload).
+  defp existing_file(actor, %PzdbUri{} = uri, hash) do
+    case PzdbConnector.read_many(actor, PzdbUri.to_string(uri)) do
+      {:ok, raw} ->
+        case raw |> decode_rows() |> Enum.filter(&(&1["content_cas"] == hash)) |> Enum.sort_by(&(&1["created_at"] || 0), :desc) do
+          [row | _] -> {:duplicate, row}
+          [] -> :none
+        end
+
+      _ ->
+        :none
+    end
+  end
+
+  defp stringify(map), do: Map.new(map, fn {k, v} -> {to_string(k), v} end)
+
+  defp duplicate_result(row) do
+    %{file_id: row["id"], content_cas: row["content_cas"], ref_count: nil, commons: "duplicate", duplicate: true}
+  end
 
   defp indexed?(actor, uri, file_id) do
     match?({:ok, _}, PzdbConnector.read_by_id(actor, PzdbUri.to_string(uri), file_id))

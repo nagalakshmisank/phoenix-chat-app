@@ -5,7 +5,7 @@ defmodule PRZMAWeb.Graphql.Resolvers.SocialResolver do
 
   alias Przma.Chat.Threads
   alias Przma.Notify.{Notifications, Settings}
-  alias Przma.Social.{Contacts, Directory, Follows}
+  alias Przma.Social.{Contacts, Directory, Follows, UserSearch}
 
   # contacts
   def contacts(args, res), do: run(res, fn me -> Contacts.list(me.did, args[:contact_type]) end)
@@ -32,6 +32,18 @@ defmodule PRZMAWeb.Graphql.Resolvers.SocialResolver do
   def follow_user(%{did: did}, res), do: run(res, fn me -> Follows.follow(me, did) end)
   def unfollow_user(%{did: did}, res), do: run(res, fn me -> Follows.unfollow(me, did) end)
   def dismiss_suggestion(%{did: did}, res), do: run(res, fn me -> Follows.dismiss_suggestion(me, did) end)
+
+  # follow requests (every follow needs the owner's approval)
+  def follow_requests(_args, res), do: run(res, fn me -> Follows.requests(me.did) end)
+  def sent_follow_requests(_args, res), do: run(res, fn me -> Follows.sent_requests(me.did) end)
+  def cancel_follow_request(%{did: did}, res), do: run(res, fn me -> Follows.cancel_request(me, did) end)
+  def approve_follow_request(%{did: did}, res), do: run(res, fn me -> Follows.approve(me, did) end)
+  def deny_follow_request(%{did: did}, res), do: run(res, fn me -> Follows.deny(me, did) end)
+  def remove_follower(%{did: did}, res), do: run(res, fn me -> Follows.remove_follower(me, did) end)
+
+  # find people
+  def search_users(args, res),
+    do: run(res, fn me -> UserSearch.search(me.did, args[:query], limit: args[:limit], after: args[:after]) end)
 
   # notifications
   def notifications(args, res) do

@@ -13,6 +13,7 @@ defmodule PRZMAWeb.Graphql.Schema do
   import_types PRZMAWeb.Graphql.Types.ChatSyncTypes
   import_types PRZMAWeb.Graphql.Types.ChatExtraTypes
   import_types PRZMAWeb.Graphql.Types.CatalogueTypes
+  import_types PRZMAWeb.Graphql.Types.FileSharingTypes
   alias PRZMAWeb.Graphql.Resolvers.{ProfileResolver, FilesResolver, RegistrationResolver}
 
   # The chat / circle / social services return documents (decoded doc_json), whose
@@ -57,6 +58,7 @@ defmodule PRZMAWeb.Graphql.Schema do
     import_fields :chat_sync_queries
     import_fields :chat_extra_queries
     import_fields :catalogue_queries
+    import_fields :file_sharing_queries
 
     @desc "The caller's profile (vault namespace, private space)."
     field :profile, :profile do
@@ -107,6 +109,7 @@ defmodule PRZMAWeb.Graphql.Schema do
     import_fields :presence_mutations
     import_fields :chat_sync_mutations
     import_fields :chat_extra_mutations
+    import_fields :file_sharing_mutations
 
     @desc """
     Call once right after Keycloak sign-up (safe to repeat). Creates the

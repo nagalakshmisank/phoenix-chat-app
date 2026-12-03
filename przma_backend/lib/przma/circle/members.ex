@@ -19,7 +19,7 @@ defmodule Przma.Circle.Members do
   """
 
   alias Przma.Chat.Delivery
-  alias Przma.Circle.{Circles, Permissions}
+  alias Przma.Circle.{Circles, InviteLinks, Permissions}
   alias Przma.Notify.{Notifications, Publisher}
   alias Przma.Social.{Contacts, Directory, Key, Store}
 
@@ -73,17 +73,25 @@ defmodule Przma.Circle.Members do
   :group_full.
   """
   def join(%{did: did}, invite_code, opts \\ []) do
-    with {:ok, %{"circle_id" => circle_id, "owner_did" => owner}} <- Directory.invite(invite_code),
+    with {:ok, %{"circle_id" => circle_id, "owner_did" => owner} = invite} <- Directory.invite(invite_code),
+         # invite LINKS can expire / run out of uses (Przma.Circle.InviteLinks)
+         :ok <- InviteLinks.check_valid(invite),
          {:ok, circle} <- Circles.get(owner, circle_id) do
+      # a link made "as audience" makes everyone who uses it audience
+      as_audience = opts[:as_audience] == true or invite["as_audience"] == true
+
       case get(owner, circle_id, did) do
         {:ok, %{"status" => "active", "role" => role}} ->
           {:ok, join_result(circle_id, "active", role)}
 
         _ ->
-          with {:ok, role} <- join_role(circle, opts[:as_audience] == true) do
-            if circle["join_approval_required"] == false,
-              do: admit(did, circle, role),
-              else: request(did, circle, role)
+          with {:ok, role} <- join_role(circle, as_audience),
+               {:ok, result} <-
+                 (if circle["join_approval_required"] == false,
+                    do: admit(did, circle, role),
+                    else: request(did, circle, role)) do
+            InviteLinks.used(invite_code, invite)
+            {:ok, result}
           end
       end
     end

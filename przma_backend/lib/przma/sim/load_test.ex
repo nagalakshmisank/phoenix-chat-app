@@ -191,9 +191,14 @@ defmodule Przma.Sim.LoadTest do
     contacts = for u <- users, t <- pick(users, u, o[:contacts_per_user]), do: {u, t}
 
     pmap(follows, o[:concurrency], fn {u, t} ->
+      # every follow is a request; the target accepts it
       case Metrics.measure("social.follow", fn -> Follows.follow(me(u), t.did) end) do
-        {:ok, _} -> count(ctx, {:followed, t.did})
-        _ -> :ok
+        {:ok, _} ->
+          count(ctx, {:followed, t.did})
+          Metrics.measure("social.follow_approve", fn -> Follows.approve(me(t), u.did) end)
+
+        _ ->
+          :ok
       end
     end)
 
@@ -224,7 +229,7 @@ defmodule Przma.Sim.LoadTest do
       count(ctx, :blob_bytes, size)
     end)
 
-    # Dedup: the same bytes uploaded twice by one user -> one blob, ref_count 2.
+    # Dedup: the same bytes uploaded twice by one user -> one blob, one file row.
     dup_users = Enum.take(users, o[:dup_users])
 
     pmap(dup_users, o[:concurrency], fn u ->
@@ -233,7 +238,8 @@ defmodule Przma.Sim.LoadTest do
       _ = Metrics.measure("file.upload.dup_first", fn -> Files.upload(me(u), u.gid, bytes, meta) end)
 
       case Metrics.measure("file.upload.dup_second", fn -> Files.upload(me(u), u.gid, bytes, meta) end) do
-        {:ok, %{ref_count: rc}} when rc >= 2 -> count(ctx, :dedup_ok)
+        # second upload of the same bytes returns the first file (no second row)
+        {:ok, %{duplicate: true}} -> count(ctx, :dedup_ok)
         other -> put_sample(ctx, :dedup_bad, {u.did, other})
       end
     end)
@@ -465,7 +471,7 @@ defmodule Przma.Sim.LoadTest do
       check("DM unread counter = received", unread_ok, length(dm)),
       check("circle member inbox = messages of others", circle_ok, length(circle)),
       check("follow notifications delivered", follow_ok, length(follow_checks)),
-      check("CAS dedup (same file twice -> ref_count 2)", Map.get(sent, :dedup_ok, 0), o[:dup_users]),
+      check("CAS dedup (same file twice -> one file, duplicate: true)", Map.get(sent, :dedup_ok, 0), o[:dup_users]),
       %{name: "public uploads copied to Postgres", passed: Map.get(sent, :public_replicated, 0),
         total: Map.get(sent, :public_replicated, 0) + Map.get(sent, :public_failed, 0),
         ok: Map.get(sent, :public_failed, 0) == 0}

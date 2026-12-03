@@ -32,8 +32,22 @@ defmodule PRZMAWeb.Graphql.Types.SocialTypes do
     field :avatar_cid, :string
   end
 
+  @desc "One PRZMA user in search results, with my follow state for them."
+  object :user_card do
+    field :did, :string
+    field :nickname, :string
+    field :display_name, :string
+    field :avatar_cid, :string
+    field :is_me, :boolean
+    @desc "none | requested | following  (from my side)"
+    field :follow_status, :string
+    @desc "true = this user follows me (accepted)"
+    field :follows_me, :boolean
+  end
+
   object :follower do
     field :follower_did, :string
+    @desc "requested | active | denied | cancelled | removed"
     field :follow_status, :string
     field :dismissed, :boolean
     field :followed_at, :integer
@@ -85,9 +99,27 @@ defmodule PRZMAWeb.Graphql.Types.SocialTypes do
       resolve &SocialResolver.lookup_user/2
     end
 
-    @desc "People who follow me."
+    @desc "Find people: active PRZMA users by username (empty query = everyone), max 50 per page; after = last nickname of the previous page."
+    field :search_users, list_of(:user_card) do
+      arg :query, :string
+      arg :limit, :integer
+      arg :after, :string
+      resolve &SocialResolver.search_users/2
+    end
+
+    @desc "People who follow me (accepted requests only)."
     field :followers, list_of(:follower) do
       resolve &SocialResolver.followers/2
+    end
+
+    @desc "Follow requests waiting for MY answer (accept / deny)."
+    field :follow_requests, list_of(:follower) do
+      resolve &SocialResolver.follow_requests/2
+    end
+
+    @desc "Follow requests I have sent that are still waiting."
+    field :sent_follow_requests, list_of(:following) do
+      resolve &SocialResolver.sent_follow_requests/2
     end
 
     @desc "People I follow."
@@ -145,9 +177,34 @@ defmodule PRZMAWeb.Graphql.Types.SocialTypes do
       resolve &SocialResolver.create_contact_type/2
     end
 
+    @desc "Send a follow request. It becomes active only when that user accepts it (followStatus = requested)."
     field :follow_user, :following do
       arg :did, non_null(:string)
       resolve &SocialResolver.follow_user/2
+    end
+
+    @desc "Withdraw my pending follow request."
+    field :cancel_follow_request, :following do
+      arg :did, non_null(:string)
+      resolve &SocialResolver.cancel_follow_request/2
+    end
+
+    @desc "Accept a follow request: that user becomes my follower."
+    field :approve_follow_request, :follower do
+      arg :did, non_null(:string)
+      resolve &SocialResolver.approve_follow_request/2
+    end
+
+    @desc "Refuse a follow request (the requester is not notified)."
+    field :deny_follow_request, :follower do
+      arg :did, non_null(:string)
+      resolve &SocialResolver.deny_follow_request/2
+    end
+
+    @desc "Remove one of my followers."
+    field :remove_follower, :follower do
+      arg :did, non_null(:string)
+      resolve &SocialResolver.remove_follower/2
     end
 
     field :unfollow_user, :following do

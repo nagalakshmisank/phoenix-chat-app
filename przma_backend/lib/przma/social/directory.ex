@@ -136,6 +136,23 @@ defmodule Przma.Social.Directory do
 
   def close_invite(code), do: write("circle", "invites", code, %{"status" => "closed"})
 
+  @doc "Stores a shareable invite LINK (Przma.Circle.InviteLinks): expiry, max uses, audience."
+  def put_invite_link(code, fields), do: write("circle", "invites", code, Map.put(fields, "status", "active"))
+
+  @doc "One more join through an invite link (atomic +1 in the directory row)."
+  def invite_used(code) do
+    write("circle", "invites", code, %{"$inc" => %{"uses" => 1}, "last_used_at" => System.os_time(:microsecond)})
+  end
+
+  @doc "The directory row of an invite code, any status (for the owner's link list)."
+  def invite_row(code) do
+    with true <- Key.valid_id?(code) do
+      Store.get(@did, "circle", "invites", code, space: "public")
+    else
+      _ -> {:error, :invite_not_found}
+    end
+  end
+
   # ── public circle index ──────────────────────────────────────────────
 
   def index_circle(circle_id, owner_did, name) do

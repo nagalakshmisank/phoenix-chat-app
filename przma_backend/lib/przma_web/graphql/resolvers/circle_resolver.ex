@@ -3,7 +3,7 @@ defmodule PRZMAWeb.Graphql.Resolvers.CircleResolver do
 
   import PRZMAWeb.Graphql.Resolvers.Helpers
 
-  alias Przma.Circle.{Circles, Members, Messages, Pins}
+  alias Przma.Circle.{Circles, InviteLinks, Members, Messages, Pins}
 
   # queries
   def my_circles(_args, res), do: run(res, fn me -> Circles.my_circles(me.did) end)
@@ -13,6 +13,14 @@ defmodule PRZMAWeb.Graphql.Resolvers.CircleResolver do
   def messages(%{circle_id: id} = args, res), do: run(res, fn me -> Messages.list(me.did, id, paging(args)) end)
   def pins(%{circle_id: id}, res), do: run(res, fn me -> Pins.list(me.did, id) end)
   def discover(args, res), do: run(res, fn _me -> Circles.discover(args[:limit] || 50) end)
+
+  # invite links
+  def invite_links(%{circle_id: id}, res), do: run(res, fn me -> InviteLinks.list(me.did, id) end)
+  def invite_preview(%{code: code}, res), do: run(res, fn _me -> InviteLinks.preview(code) end)
+  def create_invite_link(%{circle_id: id} = args, res), do: run(res, fn me -> InviteLinks.create(me, id, args) end)
+
+  def revoke_invite_link(%{circle_id: id, code: code}, res),
+    do: run(res, fn me -> InviteLinks.revoke(me, id, code) end)
 
   # circle lifecycle
   def create(%{name: name} = args, res), do: run(res, fn me -> Circles.create(me, name, args) end)
