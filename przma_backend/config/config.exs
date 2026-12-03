@@ -63,6 +63,7 @@ config :przma, :doc_store_tables, [
   {"circle", "pins"},
   {"circle", "followers"},
   {"circle", "invites"},
+  {"circle", "invite_links"},
   {"circle", "index"},
   # contacts, follows, shared account directory, notification settings
   {"social", "contacts"},
