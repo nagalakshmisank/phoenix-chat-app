@@ -14,7 +14,7 @@ defmodule Przma.Circle.InviteLinks do
 
       shared directory   circle:public:invites:{code}       circle_id, owner_did, status, kind "link",
                                                             expires_at, max_uses, uses, as_audience
-      owner's database   circle:private:invite_links:{circle_id}_{code}   the owner's list of links
+      owner's database   circle:private:join_links:{circle_id}_{code}    the owner's list of links
 
   The circle's original invite code (created with the circle) keeps
   working as before: no expiry, no use limit.
@@ -32,6 +32,11 @@ defmodule Przma.Circle.InviteLinks do
   alias Przma.AppLinks
   alias Przma.Circle.{Circles, Members}
   alias Przma.Social.{Directory, Key, Store}
+
+  # Owner copy of each link. Table name join_links (registered in
+  # config :doc_store_tables). "invite_links" is NOT used: an early test
+  # wrote it with the wrong adapter, so that S3 path holds a non doc-store table.
+  @table "join_links"
 
   @default_hours 168
   @max_hours 720
@@ -60,7 +65,7 @@ defmodule Przma.Circle.InviteLinks do
       }
 
       with :ok <- Directory.put_invite_link(code, fields),
-           :ok <- Store.put(owner, "circle", "invite_links", link_id(circle_id, code), Map.merge(fields, %{"code" => code, "status" => "active"})) do
+           :ok <- Store.put(owner, "circle", @table, link_id(circle_id, code), Map.merge(fields, %{"code" => code, "status" => "active"})) do
         {:ok, view(code, Map.put(fields, "status", "active"))}
       end
     end
@@ -68,7 +73,7 @@ defmodule Przma.Circle.InviteLinks do
 
   def list(did, circle_id) do
     with {:ok, %{owner: owner}} <- Members.authorize(did, circle_id, "add_member"),
-         {:ok, rows} <- Store.list(owner, "circle", "invite_links", prefix: circle_id <> "_", limit: 1000) do
+         {:ok, rows} <- Store.list(owner, "circle", @table, prefix: circle_id <> "_", limit: 1000) do
       {:ok,
        rows
        |> Enum.map(fn row ->
@@ -86,9 +91,9 @@ defmodule Przma.Circle.InviteLinks do
 
   def revoke(%{did: did}, circle_id, code) do
     with {:ok, %{owner: owner}} <- Members.authorize(did, circle_id, "add_member"),
-         {:ok, %{"circle_id" => ^circle_id} = row} <- Store.get(owner, "circle", "invite_links", link_id(circle_id, code)),
+         {:ok, %{"circle_id" => ^circle_id} = row} <- Store.get(owner, "circle", @table, link_id(circle_id, code)),
          :ok <- Directory.close_invite(code),
-         :ok <- Store.put(owner, "circle", "invite_links", link_id(circle_id, code), %{"status" => "revoked"}) do
+         :ok <- Store.put(owner, "circle", @table, link_id(circle_id, code), %{"status" => "revoked"}) do
       {:ok, view(code, Map.put(row, "status", "revoked"))}
     else
       {:ok, _} -> {:error, :invite_not_found}
