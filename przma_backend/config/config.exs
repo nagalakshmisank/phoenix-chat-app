@@ -102,6 +102,12 @@ config :przma, Przma.Calendar.ReminderScheduler,
 
 config :przma, :doc_store_adapter, Przma.Vault.LanceDocAdapter
 
+# NIF build: export PRZMA_SKIP_NIF_BUILD=1 to reuse the already built
+# priv/native/przma_pzdb_nif.so instead of rebuilding the Rust crate
+# (needed when only Elixir code/config changed). Unset = normal build.
+config :przma, PRZMA.PzDb.NIF,
+  skip_compilation?: System.get_env("PRZMA_SKIP_NIF_BUILD") == "1"
+
 config :logger, :console, format: "$time $metadata[$level] $message\n"
 
 import_config "#{config_env()}.exs"
