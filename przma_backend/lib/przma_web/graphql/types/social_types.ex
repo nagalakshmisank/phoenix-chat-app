@@ -10,9 +10,21 @@ defmodule PRZMAWeb.Graphql.Types.SocialTypes do
     field :display_name, :string
     @desc "direct = added by DID, follow = added from my followers, circle = approved into my circle"
     field :source, :string
+    @desc "First label (kept for older app versions)"
     field :contact_type, :string
+    @desc "All labels, e.g. [favourite, business]"
+    field :labels, list_of(:string)
     field :status, :string
     field :added_at, :integer
+  end
+
+  @desc "Result of importContacts."
+  object :contact_import_result do
+    field :added, :integer
+    @desc "Already in my contacts (not changed)"
+    field :already, :integer
+    @desc "Names in the file that are not PRZMA users"
+    field :not_found, list_of(:string)
   end
 
   object :contact_type do
@@ -47,6 +59,13 @@ defmodule PRZMAWeb.Graphql.Types.SocialTypes do
 
   object :follower do
     field :follower_did, :string
+    @desc "Name to show for follower_did (display name, else nickname)"
+    field :follower_name, :string do
+      resolve fn parent, _, _ -> PRZMAWeb.Graphql.Names.name(parent, :follower_did) end
+    end
+    field :follower_nickname, :string do
+      resolve fn parent, _, _ -> PRZMAWeb.Graphql.Names.nickname(parent, :follower_did) end
+    end
     @desc "requested | active | denied | cancelled | removed"
     field :follow_status, :string
     field :dismissed, :boolean
@@ -55,6 +74,10 @@ defmodule PRZMAWeb.Graphql.Types.SocialTypes do
 
   object :following do
     field :target_did, :string
+    @desc "Name to show for target_did (display name, else nickname)"
+    field :target_name, :string do
+      resolve fn parent, _, _ -> PRZMAWeb.Graphql.Names.name(parent, :target_did) end
+    end
     field :nickname, :string
     field :follow_status, :string
     field :followed_at, :integer
@@ -78,9 +101,17 @@ defmodule PRZMAWeb.Graphql.Types.SocialTypes do
   end
 
   object :social_queries do
+    @desc "My contacts. label (or the older contactType) shows only contacts with that label."
     field :contacts, list_of(:contact) do
       arg :contact_type, :string
+      arg :label, :string
       resolve &SocialResolver.contacts/2
+    end
+
+    @desc "My contacts as a vCard (.vcf) text, optionally one label only."
+    field :export_contacts, :string do
+      arg :label, :string
+      resolve &SocialResolver.export_contacts/2
     end
 
     field :contact, :contact do
@@ -88,7 +119,7 @@ defmodule PRZMAWeb.Graphql.Types.SocialTypes do
       resolve &SocialResolver.contact/2
     end
 
-    @desc "System labels (friend, family, colleague, related_person, ai_contact) plus my own."
+    @desc "Built-in labels (favourite, friend, family, business, colleague, related_person, ai_contact) plus my own."
     field :contact_types, list_of(:contact_type) do
       resolve &SocialResolver.contact_types/2
     end
@@ -152,6 +183,27 @@ defmodule PRZMAWeb.Graphql.Types.SocialTypes do
       arg :did, non_null(:string)
       arg :contact_type, :string
       resolve &SocialResolver.add_contact/2
+    end
+
+    @desc "Add a contact by nickname (PRZMA username, with or without @)."
+    field :add_contact_by_nickname, :contact do
+      arg :nickname, non_null(:string)
+      arg :labels, list_of(non_null(:string))
+      resolve &SocialResolver.add_contact_by_nickname/2
+    end
+
+    @desc "Replace all labels of one contact (max 10)."
+    field :set_contact_labels, :contact do
+      arg :did, non_null(:string)
+      arg :labels, non_null(list_of(non_null(:string)))
+      resolve &SocialResolver.set_contact_labels/2
+    end
+
+    @desc "Import a vCard (.vcf) text: phone contacts or a business address book. Cards are matched to PRZMA users by DID, nickname or email; label is added to each."
+    field :import_contacts, :contact_import_result do
+      arg :vcard, non_null(:string)
+      arg :label, :string
+      resolve &SocialResolver.import_contacts/2
     end
 
     @desc "Way 2: add one of my followers as a contact."

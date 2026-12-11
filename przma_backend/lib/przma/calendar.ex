@@ -32,6 +32,8 @@ defmodule Przma.Calendar do
   defdelegate create_calendar(me, attrs), to: Calendars, as: :create
   defdelegate update_calendar(me, calendar_id, attrs), to: Calendars, as: :update
   defdelegate archive_calendar(me, calendar_id), to: Calendars, as: :archive
+  defdelegate set_default_calendar(me, calendar_id), to: Calendars, as: :set_default
+  defdelegate schedule_types(), to: Przma.Calendar.Validate
 
   # sharing
   defdelegate share_with_user(me, calendar_id, did, role), to: Shares

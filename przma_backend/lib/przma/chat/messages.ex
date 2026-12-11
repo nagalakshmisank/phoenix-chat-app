@@ -102,10 +102,25 @@ defmodule Przma.Chat.Messages do
              "sent_at" => System.os_time(:microsecond)
            }
            |> Map.merge(media)
-           |> Map.merge(extra)}
+           |> Map.merge(extra)
+           |> Map.merge(allowed_extra(attrs[:extra]))}
         end
     end
   end
+
+  # Extra fields a message may carry (contact cards, forwarded messages,
+  # see Przma.Chat.Share). Anything else in attrs[:extra] is dropped.
+  @extra_keys ~w(forwarded forwarded_from card_did card_nickname card_name
+                 invite_code invite_circle_id invite_circle_name invite_member_count invite_url)
+  @extra_categories ["contact_card", "circle_invite"]
+
+  @doc false
+  def allowed_extra(extra) when is_map(extra) do
+    base = Map.take(extra, @extra_keys)
+    if extra["category"] in @extra_categories, do: Map.put(base, "category", extra["category"]), else: base
+  end
+
+  def allowed_extra(_), do: %{}
 
   @doc """
   Writes the sender's own outbox copy. With history OFF for this chat

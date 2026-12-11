@@ -19,6 +19,13 @@ defmodule PRZMAWeb.Graphql.Types.ChatTypes do
     @desc "message | circle_message | file | circle | follow"
     field :category, :string
     field :actor_did, :string
+    @desc "Name to show for actor_did (display name, else nickname)"
+    field :actor_name, :string do
+      resolve fn parent, _, _ -> PRZMAWeb.Graphql.Names.name(parent, :actor_did) end
+    end
+    field :actor_nickname, :string do
+      resolve fn parent, _, _ -> PRZMAWeb.Graphql.Names.nickname(parent, :actor_did) end
+    end
     field :content, :string
     @desc "Ready-to-show sentence (notifications only)"
     field :text, :string
@@ -48,10 +55,43 @@ defmodule PRZMAWeb.Graphql.Types.ChatTypes do
     field :reactions, list_of(:reaction)
     @desc "My own message sent from another device: the device that sent it"
     field :origin_device, :string
+    @desc "true = forwarded from another chat"
+    field :forwarded, :boolean
+    @desc "Original sender of a forwarded message"
+    field :forwarded_from, :string
+    @desc "Contact cards (category contact_card): the shared person"
+    field :card_did, :string
+    field :card_nickname, :string
+    field :card_name, :string
+    @desc "Group invite cards (category circle_invite): tap Join -> joinCircle(inviteCode)"
+    field :invite_code, :string
+    field :invite_circle_id, :string
+    field :invite_circle_name, :string
+    field :invite_member_count, :integer
+    field :invite_url, :string
+  end
+
+  @desc "Result of shareCircleInvite."
+  object :circle_invite_share_result do
+    field :code, :string
+    field :url, :string
+    @desc "How many people / groups got the card"
+    field :sent, :integer
+    field :failed, list_of(:share_failure)
+  end
+
+  object :share_failure do
+    @desc "The DID or group id that did not get it"
+    field :target, :string
+    field :reason, :string
   end
 
   object :reaction do
     field :did, :string
+    @desc "Name to show for did (display name, else nickname)"
+    field :reactor_name, :string do
+      resolve fn parent, _, _ -> PRZMAWeb.Graphql.Names.name(parent, :did) end
+    end
     field :emoji, :string
     field :at, :integer
   end
@@ -62,6 +102,13 @@ defmodule PRZMAWeb.Graphql.Types.ChatTypes do
     @desc "dm | circle | system"
     field :kind, :string
     field :peer_did, :string
+    @desc "Name to show for peer_did (display name, else nickname)"
+    field :peer_name, :string do
+      resolve fn parent, _, _ -> PRZMAWeb.Graphql.Names.name(parent, :peer_did) end
+    end
+    field :peer_nickname, :string do
+      resolve fn parent, _, _ -> PRZMAWeb.Graphql.Names.nickname(parent, :peer_did) end
+    end
     field :circle_id, :string
     field :title, :string
     field :unread_count, :integer
@@ -99,7 +146,9 @@ defmodule PRZMAWeb.Graphql.Types.ChatTypes do
 
   object :chat_queries do
     @desc "Chat list: every conversation with its last message and unread count, most recent first."
+    @desc "My chat list. label = only direct chats with people I labelled so (family, friend, business, ...)."
     field :threads, list_of(:thread) do
+      arg :label, :string
       resolve &ChatResolver.threads/2
     end
 
@@ -149,6 +198,32 @@ defmodule PRZMAWeb.Graphql.Types.ChatTypes do
 
   object :chat_mutations do
     @desc "Send a direct message. Give content, or objectCas (+ objectName) to send a file, or both."
+    @desc "Share a contact card (a person's PRZMA contact) in a direct chat."
+    field :share_contact, :activity do
+      arg :to_did, non_null(:string)
+      arg :contact_did, non_null(:string)
+      resolve &ChatResolver.share_contact/2
+    end
+
+    @desc "Share a group's invite link inside the app with one or many people (toDids) and/or groups (groupIds) at once. Owner / admin only."
+    field :share_circle_invite, :circle_invite_share_result do
+      arg :circle_id, non_null(:string)
+      arg :to_dids, list_of(non_null(:string))
+      arg :group_ids, list_of(non_null(:string))
+      arg :expires_in_hours, :integer
+      arg :max_uses, :integer
+      resolve &ChatResolver.share_circle_invite/2
+    end
+
+    @desc "Forward one of my messages to a person (toDid) or a group (circleId)."
+    field :forward_message, :activity do
+      arg :thread_key, non_null(:string)
+      arg :msg_id, non_null(:string)
+      arg :to_did, :string
+      arg :circle_id, :string
+      resolve &ChatResolver.forward_message/2
+    end
+
     field :send_message, :activity do
       arg :to_did, non_null(:string)
       arg :content, :string

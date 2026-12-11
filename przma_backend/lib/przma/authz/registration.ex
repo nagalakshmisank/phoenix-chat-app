@@ -215,7 +215,7 @@ defmodule Przma.Authz.Registration do
   defp supported_tier(_, _did), do: 1
 
   defp plan_for_tier(tier) do
-    plans = Keyword.get(Application.get_env(:przma, :authz, []), :tier_plans, %{1 => "free", 2 => "premium"})
+    plans = Keyword.get(Application.get_env(:przma, :authz, []), :tier_plans, %{1 => "individual", 2 => "family"})
     Map.fetch!(plans, tier)
   end
 end

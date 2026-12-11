@@ -37,7 +37,7 @@ config :przma, :authz,
   # access profile / session / key / location cache
   profile_ttl_ms: 60_000,
   # Keycloak tier role -> plan for new users (tier3 is treated as 2 for now)
-  tier_plans: %{1 => "free", 2 => "premium"},
+  tier_plans: %{1 => "individual", 2 => "family"},
   # denied calls with one access key in 10 minutes before it is revoked
   key_abuse_threshold: 50
 

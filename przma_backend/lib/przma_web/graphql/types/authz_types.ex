@@ -92,6 +92,18 @@ defmodule PRZMAWeb.Graphql.Types.AuthzTypes do
     field :storage, :string
   end
 
+  @desc "One paid period for a plan."
+  object :subscription_info do
+    field :id, :integer
+    field :did, :string
+    field :plan, :string, description: "family | business"
+    field :status, :string, description: "paid | cancelled | refunded"
+    field :paid_from, :string
+    field :paid_until, :string
+    field :payment_ref, :string
+    field :active, :boolean, description: "paid and not yet expired"
+  end
+
   object :account_status_result do
     field :did, :string
     field :status, :string
@@ -104,6 +116,11 @@ defmodule PRZMAWeb.Graphql.Types.AuthzTypes do
   end
 
   object :authz_queries do
+    @desc "My paid plan periods, newest first."
+    field :my_subscriptions, list_of(:subscription_info) do
+      resolve &AuthzResolver.my_subscriptions/2
+    end
+
     @desc "My plan, roles, scopes, features, storage location and usage."
     field :my_access, :access_profile do
       resolve &AuthzResolver.my_access/2
@@ -139,7 +156,7 @@ defmodule PRZMAWeb.Graphql.Types.AuthzTypes do
       resolve &AuthzResolver.revoke_my_session/2
     end
 
-    @desc "Switch my own plan: free | premium | business. No payment or approval step yet; same effect as adminSetPlan for me."
+    @desc "Switch my own plan: individual | family | business (old names free / premium still accepted). Moving UP needs an active paid subscription (else payment_required); moving down is always allowed."
     field :change_my_plan, :plan_change_result do
       arg :plan, non_null(:string)
       resolve &AuthzResolver.change_my_plan/2
@@ -159,11 +176,20 @@ defmodule PRZMAWeb.Graphql.Types.AuthzTypes do
       resolve &AuthzResolver.revoke_access_key/2
     end
 
-    @desc "Admin: plan = free | premium | business."
+    @desc "Admin: plan = individual | family | business (no payment check)."
     field :admin_set_plan, :plan_change_result do
       arg :did, non_null(:string)
       arg :plan, non_null(:string)
       resolve &AuthzResolver.admin_set_plan/2
+    end
+
+    @desc "Admin: record a payment (months 1-36) for family | business and move the user onto that plan."
+    field :admin_record_subscription, :subscription_info do
+      arg :did, non_null(:string)
+      arg :plan, non_null(:string)
+      arg :months, non_null(:integer)
+      arg :payment_ref, :string
+      resolve &AuthzResolver.admin_record_subscription/2
     end
 
     @desc "Admin: status = active | suspended."

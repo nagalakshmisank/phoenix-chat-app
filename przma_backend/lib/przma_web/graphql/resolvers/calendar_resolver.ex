@@ -26,6 +26,8 @@ defmodule PRZMAWeb.Graphql.Resolvers.CalendarResolver do
   def create_calendar(args, res), do: run(res, fn me -> Calendar.create_calendar(me, args) end)
   def update_calendar(%{calendar_id: id} = args, res), do: run(res, fn me -> Calendar.update_calendar(me, id, args) end)
   def archive_calendar(%{calendar_id: id}, res), do: run(res, fn me -> Calendar.archive_calendar(me, id) end)
+  def set_default_calendar(%{calendar_id: id}, res), do: run(res, fn me -> Calendar.set_default_calendar(me, id) end)
+  def schedule_types(_args, _res), do: {:ok, Calendar.schedule_types()}
 
   # sharing
   def share_with_user(%{calendar_id: id, user_did: did, role: role}, res),

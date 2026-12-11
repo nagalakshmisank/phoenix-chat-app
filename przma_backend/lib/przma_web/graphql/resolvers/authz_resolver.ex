@@ -5,7 +5,7 @@ defmodule PRZMAWeb.Graphql.Resolvers.AuthzResolver do
   access keys: keys:manage, admin*: admin:*); these only do the work.
   """
 
-  alias Przma.Authz.{AccessKeys, Admin, PlanChange, Profile, Sessions}
+  alias Przma.Authz.{AccessKeys, Admin, PlanChange, Profile, Sessions, Subscriptions}
 
   # ── own access ────────────────────────────────────────────────────────
 
@@ -46,6 +46,12 @@ defmodule PRZMAWeb.Graphql.Resolvers.AuthzResolver do
     do: PlanChange.change_my_plan(did, plan) |> errors()
 
   def change_my_plan(_, _), do: {:error, "unauthorized"}
+
+  def my_subscriptions(_args, %{context: %{did: did}}) when is_binary(did), do: Subscriptions.list(did) |> errors()
+  def my_subscriptions(_, _), do: {:error, "unauthorized"}
+
+  def admin_record_subscription(%{did: target, plan: plan, months: months} = args, %{context: %{did: admin}}),
+    do: Subscriptions.record(admin, target, plan, months, args[:payment_ref]) |> errors()
 
   # ── access keys ───────────────────────────────────────────────────────
 

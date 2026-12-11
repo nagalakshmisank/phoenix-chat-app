@@ -7,6 +7,10 @@ defmodule PRZMAWeb.Graphql.Types.PresenceTypes do
   @desc "Online status of one user. visible = false: you are not allowed to see it."
   object :user_presence do
     field :did, non_null(:string)
+    @desc "Name to show for did (display name, else nickname)"
+    field :user_name, :string do
+      resolve fn parent, _, _ -> PRZMAWeb.Graphql.Names.name(parent, :did) end
+    end
     field :online, non_null(:boolean)
     @desc "Number of connected devices"
     field :devices, :integer
@@ -17,6 +21,10 @@ defmodule PRZMAWeb.Graphql.Types.PresenceTypes do
 
   object :typing_event do
     field :from_did, :string
+    @desc "Name to show for from_did (display name, else nickname)"
+    field :from_name, :string do
+      resolve fn parent, _, _ -> PRZMAWeb.Graphql.Names.name(parent, :from_did) end
+    end
     @desc "The chat in MY chat list (the sender's key)"
     field :thread_key, :string
     field :typing, :boolean

@@ -14,7 +14,7 @@ defmodule Przma.Calendar.Events do
   people invited to that single event (role "guest", see Invites).
   """
 
-  alias Przma.Calendar.{Access, Calendars, Holidays, Ids, Invites, Live, Notes, Recurrence, Reminders, Rows, View}
+  alias Przma.Calendar.{Access, Calendars, Holidays, Ids, Invites, Live, Notes, Recurrence, Reminders, Rows, Validate, View}
   alias Przma.Notify.Notifications
   alias Przma.Social.{Directory, Store}
 
@@ -23,7 +23,6 @@ defmodule Przma.Calendar.Events do
     description: 5_000,
     location: 300,
     notes: 10_000,
-    color: 20,
     category: 50
   }
   @max_reminders 5
@@ -231,6 +230,7 @@ defmodule Przma.Calendar.Events do
     input = Map.new(input, fn {k, v} -> {to_atom_key(k), v} end)
 
     with {:ok, acc} <- text_fields(input),
+         {:ok, acc} <- color_and_type(input, acc),
          {:ok, acc} <- times(input, existing, acc),
          {:ok, acc} <- reminders(input, acc),
          {:ok, acc} <- recurrence(input, acc),
@@ -241,6 +241,16 @@ defmodule Przma.Calendar.Events do
         |> put_present(input, :assigned_to, "assigned_to", & &1)
 
       {:ok, if(existing, do: acc, else: Map.merge(%{"all_day" => false, "reminders" => default_reminders()}, acc))}
+    end
+  end
+
+  # color must be #RRGGBB; schedule_type one of Validate.schedule_types/0
+  defp color_and_type(input, acc) do
+    with {:ok, color} <- Validate.color(input[:color]),
+         {:ok, type} <- Validate.schedule_type(input[:schedule_type]) do
+      acc = if Map.has_key?(input, :color), do: Map.put(acc, "color", color), else: acc
+      acc = if Map.has_key?(input, :schedule_type), do: Map.put(acc, "schedule_type", type), else: acc
+      {:ok, acc}
     end
   end
 

@@ -3,43 +3,68 @@ defmodule Przma.Authz.PlanChange do
   Self-service plan change (GraphQL `changeMyPlan`, scope profile:rw,
   5 calls a minute).
 
-  Today there is no payment or approval step: the caller's own plan is
-  switched at once, with exactly the same effect as `adminSetPlan` for
-  that user (Przma.Authz.Admin.set_plan/4): plan role, storage quota,
-  plan features, storage tier, and the audit row `plan.changed`
-  (after.source = "self_service", actor = the user).
+  Plans, smallest to biggest:
 
-  When payment or approval is added later, only change_my_plan/2 below
-  changes (for example: create a checkout or an approval request and
-  return its status instead of calling Admin.set_plan right away). The
-  GraphQL field, its rule in Przma.Authz.Endpoints and the result type
-  stay the same.
+      individual  (was "free":    5 GB, basic_user)
+      family      (was "premium": 10 GB, privileged_user)
+      business    (200 GB, business_user)
+
+  Rules:
+    * moving DOWN (or to the same plan) is always allowed, no payment;
+    * moving UP needs an active paid subscription for the target plan
+      (Przma.Authz.Subscriptions, recorded by an admin until a payment
+      gateway exists), otherwise {:error, :payment_required};
+    * old names are still accepted: free -> individual, premium -> family,
+      basic -> individual.
+
+  The actual switch is Przma.Authz.Admin.set_plan/4 (role, quota,
+  features, storage tier, audit row "plan.changed").
   """
 
-  alias Przma.Authz.{Admin, Db}
+  alias Przma.Authz.{Admin, Db, Subscriptions}
 
-  # Plans a user may pick for themselves. Kept explicit so that a new
-  # internal plan in przma_authz.plans is never self-selectable by accident.
-  @self_service_plans ["free", "premium", "business"]
+  @plans ["individual", "family", "business"]
+  @rank %{"individual" => 1, "family" => 2, "business" => 3}
+  @aliases %{"free" => "individual", "basic" => "individual", "premium" => "family"}
 
-  def self_service_plans, do: @self_service_plans
+  def self_service_plans, do: @plans
+  @doc "Plans that cost money (moving onto them needs a payment)."
+  def paid_plans, do: ["family", "business"]
+
+  @doc "Lower-case, trimmed, old names mapped to new ones."
+  @spec normalize(String.t()) :: String.t()
+  def normalize(plan) when is_binary(plan) do
+    plan = plan |> String.trim() |> String.downcase()
+    Map.get(@aliases, plan, plan)
+  end
+
+  @doc "Is `target` a bigger plan than `current` (so payment is needed)?"
+  @spec upgrade?(String.t(), String.t()) :: boolean()
+  def upgrade?(current, target) do
+    Map.get(@rank, normalize(target), 0) > Map.get(@rank, normalize(current), 0)
+  end
 
   @doc """
   Switches the caller's own plan. Returns %{did, plan, role, storage} like
-  adminSetPlan. Picking the plan you already have changes nothing (no
-  audit row, no storage step) and returns storage = "no change".
+  adminSetPlan. Picking the plan you already have changes nothing.
   """
   @spec change_my_plan(String.t(), String.t()) :: {:ok, map()} | {:error, atom()}
   def change_my_plan(did, plan) when is_binary(did) and is_binary(plan) do
-    plan = plan |> String.trim() |> String.downcase()
+    plan = normalize(plan)
 
-    with true <- plan in @self_service_plans || {:error, :unknown_plan},
+    with true <- plan in @plans || {:error, :unknown_plan},
          {:ok, current} <- current_plan(did) do
-      if current.plan_code == plan do
-        {:ok, %{did: did, plan: plan, role: current.default_role, storage: "no change"}}
-      else
-        # ── the step that changes when payment / approval exists ──
-        Admin.set_plan(did, did, plan, source: "self_service")
+      current_code = normalize(current.plan_code || "individual")
+
+      cond do
+        current_code == plan ->
+          {:ok, %{did: did, plan: plan, role: current.default_role, storage: "no change"}}
+
+        upgrade?(current_code, plan) and not Subscriptions.active?(did, plan) ->
+          {:error, :payment_required}
+
+        true ->
+          Admin.set_plan(did, did, plan, source: "self_service")
       end
     end
   end

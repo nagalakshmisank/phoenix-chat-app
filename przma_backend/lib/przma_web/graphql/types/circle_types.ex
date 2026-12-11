@@ -7,6 +7,10 @@ defmodule PRZMAWeb.Graphql.Types.CircleTypes do
   object :circle do
     field :circle_id, :string
     field :owner_did, :string
+    @desc "Name to show for owner_did (display name, else nickname)"
+    field :owner_name, :string do
+      resolve fn parent, _, _ -> PRZMAWeb.Graphql.Names.name(parent, :owner_did) end
+    end
     field :name, :string
     @desc "private | public"
     field :visibility, :string
@@ -29,6 +33,13 @@ defmodule PRZMAWeb.Graphql.Types.CircleTypes do
   object :circle_member do
     field :circle_id, :string
     field :member_did, :string
+    @desc "Name to show for member_did (display name, else nickname)"
+    field :member_name, :string do
+      resolve fn parent, _, _ -> PRZMAWeb.Graphql.Names.name(parent, :member_did) end
+    end
+    field :member_nickname, :string do
+      resolve fn parent, _, _ -> PRZMAWeb.Graphql.Names.nickname(parent, :member_did) end
+    end
     field :role, :string
     field :status, :string
     field :join_method, :string
@@ -93,6 +104,10 @@ defmodule PRZMAWeb.Graphql.Types.CircleTypes do
   object :public_circle do
     field :circle_id, :string
     field :owner_did, :string
+    @desc "Name to show for owner_did (display name, else nickname)"
+    field :owner_name, :string do
+      resolve fn parent, _, _ -> PRZMAWeb.Graphql.Names.name(parent, :owner_did) end
+    end
     field :name, :string
   end
 
@@ -166,7 +181,7 @@ defmodule PRZMAWeb.Graphql.Types.CircleTypes do
       arg :name, non_null(:string)
       arg :visibility, :string
       arg :join_approval_required, :boolean
-      @desc "Capped by the owner's plan (free 50, premium 256, business 1024)"
+      @desc "Capped by the owner's plan (individual 50, family 256, business 1024)"
       arg :max_members, :integer
       arg :allow_audience, :boolean
       arg :max_audience, :integer

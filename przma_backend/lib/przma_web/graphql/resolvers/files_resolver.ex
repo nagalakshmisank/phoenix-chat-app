@@ -141,6 +141,16 @@ defmodule PRZMAWeb.Graphql.Resolvers.FilesResolver do
   def my_catalogue(_args, %{context: %{did: did}}) when is_binary(did), do: Przma.CommonsCas.Catalogue.get(did)
   def my_catalogue(_args, _resolution), do: {:error, "unauthorized"}
 
+  def my_storage(_args, %{context: %{did: did}}) when is_binary(did) do
+    case Przma.Storage.Summary.for_did(did) do
+      {:ok, summary} -> {:ok, summary}
+      {:error, reason} when is_atom(reason) -> {:error, Atom.to_string(reason)}
+      {:error, reason} -> {:error, inspect(reason)}
+    end
+  end
+
+  def my_storage(_args, _resolution), do: {:error, "unauthorized"}
+
   defp actor(context), do: %{did: context.did, origin_instance_id: nil, portable_grant: nil, roles: context.roles}
 
   defp normalize_cas_meta_row(row) do

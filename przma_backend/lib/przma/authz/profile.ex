@@ -4,7 +4,7 @@ defmodule Przma.Authz.Profile do
   built from the central tables and cached for 60 s (Przma.Authz.Cache).
 
       %Przma.Authz.Profile{
-        did: "did:przma:priya", status: "active", plan: "free",
+        did: "did:przma:priya", status: "active", plan: "individual",
         roles: ["basic_user"], scopes: MapSet<["calendar:rw", …]>,
         features: MapSet<["calendar.basic", …]>,
         policy: %{max_session_seconds: 604800, idle_timeout_seconds: 86400,

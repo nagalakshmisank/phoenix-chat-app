@@ -7,7 +7,7 @@ defmodule Przma.Calendar.View do
   alias Przma.Calendar.{Ids, Recurrence}
 
   @event_fields ~w(event_id calendar_id owner_did created_by title description location notes
-                   color category all_day assigned_to attachments reminders status utc_offset_min
+                   color category schedule_type all_day assigned_to attachments reminders status utc_offset_min
                    edited_by)
 
   @doc "One occurrence of an event. `occ` = that occurrence's start (= starts_at for one-off events)."

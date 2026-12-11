@@ -10,7 +10,7 @@ defmodule Przma.Calendar.Calendars do
   created_at, updated_at, ...), which is why the kind is "calendar_type".
   """
 
-  alias Przma.Calendar.{Access, Ids, Live}
+  alias Przma.Calendar.{Access, Ids, Live, Validate}
   alias Przma.Social.Store
 
   @types ~w(personal family friends business school)
@@ -65,13 +65,14 @@ defmodule Przma.Calendar.Calendars do
     {:ok, own ++ others}
   end
 
-  @doc "Owner only: name, color, timezone, region."
+  @doc "Owner only: name, color (#RRGGBB), timezone, region."
   def update(%{did: did}, calendar_id, attrs) do
-    with {:ok, %{owner: owner, calendar: calendar}} <- Access.resolve_owner(did, calendar_id) do
+    with {:ok, color} <- Validate.color(attrs[:color]),
+         {:ok, %{owner: owner, calendar: calendar}} <- Access.resolve_owner(did, calendar_id) do
       changes =
         %{}
         |> put_if("name", attrs[:name] && clean_name(attrs[:name]))
-        |> put_if("color", attrs[:color])
+        |> put_if("color", color)
         |> put_if("timezone", attrs[:timezone])
         |> put_if("region", attrs[:region])
 
@@ -79,6 +80,43 @@ defmodule Przma.Calendar.Calendars do
         Live.publish(calendar_id, "calendar_updated", did)
         {:ok, calendar |> Map.merge(changes) |> Map.put("my_role", "owner")}
       end
+    end
+  end
+
+  @doc """
+  Makes one of MY OWN active calendars the default (where new schedules go
+  when the app does not say which calendar). Exactly one calendar is the
+  default: the old one is switched off. Shared calendars cannot be default.
+  """
+  def set_default(%{did: did}, calendar_id) do
+    with {:ok, %{owner: ^did, calendar: calendar}} <- Access.resolve_owner(did, calendar_id),
+         :ok <- if(calendar["status"] == "archived", do: {:error, :calendar_archived}, else: :ok),
+         {:ok, rows} <- Store.list(did, "calendar", "calendars", limit: 1000) do
+      for %{"is_default" => true, "calendar_id" => old} <- rows, old != calendar_id do
+        Store.put(did, "calendar", "calendars", old, %{"is_default" => false})
+      end
+
+      with :ok <- Store.put(did, "calendar", "calendars", calendar_id, %{"is_default" => true}) do
+        Live.publish(calendar_id, "calendar_updated", did)
+        {:ok, calendar |> Map.put("is_default", true) |> Map.put("my_role", "owner")}
+      end
+    else
+      {:ok, %{owner: _other}} -> {:error, :only_own_calendar_can_be_default}
+      err -> err
+    end
+  end
+
+  @doc "My default calendar id (the one marked is_default, else the built-in one)."
+  def default_id(did) do
+    case Store.list(did, "calendar", "calendars", limit: 1000) do
+      {:ok, rows} ->
+        Enum.find_value(rows, Ids.default_calendar_id(did), fn
+          %{"is_default" => true, "status" => "active", "calendar_id" => id} -> id
+          _ -> nil
+        end)
+
+      _ ->
+        Ids.default_calendar_id(did)
     end
   end
 
@@ -98,13 +136,14 @@ defmodule Przma.Calendar.Calendars do
     type = to_string(attrs[:calendar_type] || "personal")
 
     with :ok <- if(type in @types, do: :ok, else: {:error, :invalid_calendar_type}),
+         {:ok, color} <- Validate.color(attrs[:color]),
          name when is_binary(name) <- clean_name(attrs[:name] || "Calendar") || {:error, :invalid_name} do
       calendar = %{
         "calendar_id" => id,
         "owner_did" => did,
         "name" => name,
         "calendar_type" => type,
-        "color" => attrs[:color] || default_color(type),
+        "color" => color || default_color(type),
         "timezone" => attrs[:timezone] || cfg(:default_timezone, "Asia/Kolkata"),
         "region" => attrs[:region] || cfg(:default_region, "IN_TN"),
         "is_default" => default?,

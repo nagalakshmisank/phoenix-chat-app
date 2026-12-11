@@ -14,6 +14,10 @@ defmodule PRZMAWeb.Graphql.Types.CalendarTypes do
   object :calendar do
     field :calendar_id, :string
     field :owner_did, :string
+    @desc "Name to show for owner_did (display name, else nickname)"
+    field :owner_name, :string do
+      resolve fn parent, _, _ -> PRZMAWeb.Graphql.Names.name(parent, :owner_did) end
+    end
     field :name, :string
     @desc "personal | family | friends | business | school"
     field :calendar_type, :string
@@ -63,6 +67,10 @@ defmodule PRZMAWeb.Graphql.Types.CalendarTypes do
     field :event_id, :string
     field :calendar_id, :string
     field :owner_did, :string
+    @desc "Name to show for owner_did (display name, else nickname)"
+    field :owner_name, :string do
+      resolve fn parent, _, _ -> PRZMAWeb.Graphql.Names.name(parent, :owner_did) end
+    end
     field :created_by, :string
     field :title, :string
     field :description, :string
@@ -71,8 +79,11 @@ defmodule PRZMAWeb.Graphql.Types.CalendarTypes do
     field :notes, :string
     @desc "My private note (only I can see it)"
     field :my_note, :string
+    @desc "#RRGGBB"
     field :color, :string
     field :category, :string
+    @desc "meeting | appointment | birthday | ... (see scheduleTypes)"
+    field :schedule_type, :string
     field :all_day, :boolean
     field :assigned_to, :string
     field :attachments, list_of(:calendar_attachment)
@@ -101,6 +112,13 @@ defmodule PRZMAWeb.Graphql.Types.CalendarTypes do
     field :calendar_id, :string
     field :event_id, :string
     field :invitee_did, :string
+    @desc "Name to show for invitee_did (display name, else nickname)"
+    field :invitee_name, :string do
+      resolve fn parent, _, _ -> PRZMAWeb.Graphql.Names.name(parent, :invitee_did) end
+    end
+    field :invitee_nickname, :string do
+      resolve fn parent, _, _ -> PRZMAWeb.Graphql.Names.nickname(parent, :invitee_did) end
+    end
     @desc "pending | accepted | tentative | declined"
     field :rsvp, :string
     field :invited_by, :string
@@ -139,8 +157,11 @@ defmodule PRZMAWeb.Graphql.Types.CalendarTypes do
     field :description, :string
     field :location, :string
     field :notes, :string
+    @desc "#RRGGBB, e.g. #1565C0"
     field :color, :string
     field :category, :string
+    @desc "One of scheduleTypes"
+    field :schedule_type, :string
     field :starts_at, :string
     field :ends_at, :string
     field :all_day, :boolean
@@ -197,6 +218,11 @@ defmodule PRZMAWeb.Graphql.Types.CalendarTypes do
       resolve &CalendarResolver.invites/2
     end
 
+    @desc "Schedule (event) types for the type selector."
+    field :schedule_types, list_of(:string) do
+      resolve &CalendarResolver.schedule_types/2
+    end
+
     field :holidays, list_of(:calendar_event) do
       arg :region, non_null(:string)
       arg :from, non_null(:string)
@@ -225,6 +251,12 @@ defmodule PRZMAWeb.Graphql.Types.CalendarTypes do
       arg :timezone, :string
       arg :region, :string
       resolve &CalendarResolver.update_calendar/2
+    end
+
+    @desc "Make one of my own calendars the default (only one default at a time)."
+    field :set_default_calendar, :calendar do
+      arg :calendar_id, non_null(:string)
+      resolve &CalendarResolver.set_default_calendar/2
     end
 
     @desc "Owner only; not the default calendar."

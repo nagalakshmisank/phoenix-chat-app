@@ -7,7 +7,16 @@ defmodule PRZMAWeb.Graphql.Resolvers.ChatResolver do
   alias Przma.Social.Key
 
   # queries
-  def threads(_args, res), do: run(res, fn me -> Threads.list(me.did) end)
+  def threads(args, res), do: run(res, fn me -> Przma.Chat.Share.threads(me.did, args[:label]) end)
+
+  def share_contact(%{to_did: to, contact_did: contact}, res),
+    do: run(res, fn me -> Przma.Chat.Share.share_contact(me, to, contact) end)
+
+  def share_circle_invite(%{circle_id: circle_id} = args, res),
+    do: run(res, fn me -> Przma.Chat.Share.share_circle_invite(me, circle_id, args) end)
+
+  def forward_message(%{thread_key: t, msg_id: m} = args, res),
+    do: run(res, fn me -> Przma.Chat.Share.forward(me, t, m, Map.take(args, [:to_did, :circle_id])) end)
   def unread_count(_args, res), do: run(res, fn me -> Threads.unread_total(me.did) end)
 
   def conversation(%{with_did: peer} = args, res),

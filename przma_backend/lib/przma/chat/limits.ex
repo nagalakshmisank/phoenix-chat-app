@@ -1,6 +1,6 @@
 defmodule Przma.Chat.Limits do
   @moduledoc """
-  Chat limits per plan (free / premium / business), so the chat follows
+  Chat limits per plan (individual / family / business), so the chat follows
   the same tiers as the authorisation scope.
 
       group_members   members (people who can send) in one circle
@@ -9,13 +9,13 @@ defmodule Przma.Chat.Limits do
                       largest attachment per message
 
   Defaults below; each can be changed with an env var
-  CHAT_<KEY>_<PLAN>, e.g. CHAT_VIDEO_MB_FREE=32, CHAT_GROUP_MEMBERS_BUSINESS=2000.
+  CHAT_<KEY>_<PLAN>, e.g. CHAT_VIDEO_MB_INDIVIDUAL=32, CHAT_GROUP_MEMBERS_BUSINESS=2000.
   The plan comes from the user's cached access profile (Przma.Authz).
   """
 
   @defaults %{
-    "free" => %{group_members: 50, group_audience: 500, image_mb: 16, audio_mb: 16, video_mb: 16, document_mb: 25},
-    "premium" => %{group_members: 256, group_audience: 5000, image_mb: 25, audio_mb: 50, video_mb: 64, document_mb: 100},
+    "individual" => %{group_members: 50, group_audience: 500, image_mb: 16, audio_mb: 16, video_mb: 16, document_mb: 25},
+    "family" => %{group_members: 256, group_audience: 5000, image_mb: 25, audio_mb: 50, video_mb: 64, document_mb: 100},
     "business" => %{
       group_members: 1024,
       group_audience: 50_000,
@@ -63,10 +63,19 @@ defmodule Przma.Chat.Limits do
 
   defp plan(did) do
     case Przma.Authz.profile(did) do
-      {:ok, %{plan: plan}} when is_binary(plan) -> if Map.has_key?(@defaults, plan), do: plan, else: "free"
-      _ -> "free"
+      {:ok, %{plan: plan}} when is_binary(plan) -> plan_key(plan)
+      _ -> "individual"
     end
   end
+
+  @doc "Limits key for a plan name (old names still work: free -> individual, premium -> family)."
+  def plan_key(plan) do
+    plan = Przma.Authz.PlanChange.normalize(plan)
+    if Map.has_key?(@defaults, plan), do: plan, else: "individual"
+  end
+
+  @doc "The default limit for one plan and key (no env override)."
+  def default(plan, key) when key in @keys, do: @defaults |> Map.fetch!(plan_key(plan)) |> Map.fetch!(key)
 
   defp get(plan, key) do
     env = "CHAT_" <> String.upcase(Atom.to_string(key)) <> "_" <> String.upcase(plan)

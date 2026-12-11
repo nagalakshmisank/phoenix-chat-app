@@ -8,7 +8,15 @@ defmodule PRZMAWeb.Graphql.Resolvers.SocialResolver do
   alias Przma.Social.{Contacts, Directory, Follows, UserSearch}
 
   # contacts
-  def contacts(args, res), do: run(res, fn me -> Contacts.list(me.did, args[:contact_type]) end)
+  def contacts(args, res), do: run(res, fn me -> Contacts.list(me.did, args[:label] || args[:contact_type]) end)
+  def export_contacts(args, res), do: run(res, fn me -> Contacts.export_vcard(me.did, args[:label]) end)
+
+  def add_contact_by_nickname(%{nickname: nick} = args, res),
+    do: run(res, fn me -> Contacts.add_by_nickname(me, nick, labels: args[:labels] || []) end)
+
+  def set_contact_labels(%{did: did, labels: labels}, res), do: run(res, fn me -> Contacts.set_labels(me, did, labels) end)
+
+  def import_contacts(%{vcard: text} = args, res), do: run(res, fn me -> Contacts.import_vcard(me, text, args[:label]) end)
   def contact(%{did: did}, res), do: run(res, fn me -> Contacts.get(me.did, did) end)
   def contact_types(_args, res), do: run(res, fn me -> Contacts.types(me.did) end)
   def lookup_user(%{nickname: nickname}, res), do: run(res, fn _me -> Directory.lookup_nickname(nickname) end)
