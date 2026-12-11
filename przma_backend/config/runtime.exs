@@ -100,5 +100,5 @@ config :przma, :authz,
   # enforce | log | off (tests default to off: they have no authz database)
   mode: System.get_env("AUTHZ_MODE", if(config_env() == :test, do: "off", else: "enforce")),
   profile_ttl_ms: String.to_integer(System.get_env("AUTHZ_CACHE_MS", "60000")),
-  tier_plans: %{1 => "free", 2 => "premium"},
+  tier_plans: %{1 => "individual", 2 => "family"},
   key_abuse_threshold: String.to_integer(System.get_env("AUTHZ_KEY_ABUSE_THRESHOLD", "50"))
