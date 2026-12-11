@@ -58,7 +58,23 @@ defmodule Przma.Chat.Buffer do
     end
   end
 
-  @doc "Merges queued writes of one record on top of the Lance result of Store.get/5."
+  @doc """
+  Like merge_get/4, but takes the Lance read as a function so the read can
+  be repeated: the queue is checked BEFORE and AFTER Lance is read. If a
+  queued row disappeared in between, the Flusher moved it into Lance while
+  we were reading, so Lance is read once more. Without this, a read that
+  overlaps a flush could miss a brand-new message (not_found).
+  """
+  def merge_get(did, table, record_id, lance) when is_function(lance, 0) do
+    if table in @tables do
+      {result, ops} = consistent_read(did, table, [record_id: record_id], lance)
+      apply_get(result, record_id, did, ops)
+    else
+      lance.()
+    end
+  end
+
+  # Older form: the Lance result already read (kept for other callers).
   def merge_get(did, table, record_id, lance_result) do
     with true <- table in @tables,
          {:ok, [_ | _] = ops} <- pending_for(did, table, record_id: record_id) do
@@ -104,6 +120,74 @@ defmodule Przma.Chat.Buffer do
   end
 
   def merge_list(_did, _table, _opts, other), do: other
+
+  @doc "merge_list/4 with the Lance read as a function (see merge_get/4 with a function)."
+  def merge_list_read(did, table, opts, lance) when is_function(lance, 0) do
+    if table in @tables do
+      filters = [prefix: opts[:prefix], after: opts[:after], before: opts[:before]]
+      {result, ops} = consistent_read(did, table, filters, lance)
+      apply_list(result, did, opts, ops)
+    else
+      lance.()
+    end
+  end
+
+  @doc """
+  Pure: was any queued row flushed while Lance was being read? `before`
+  = queue row ids seen before the Lance read, `after_ids` = ids seen after.
+  """
+  def flushed_between?(before, after_ids) do
+    after_set = MapSet.new(after_ids)
+    Enum.any?(before, &(not MapSet.member?(after_set, &1)))
+  end
+
+  defp consistent_read(did, table, filters, lance) do
+    before =
+      case pending_for(did, table, filters) do
+        {:ok, ops} -> Enum.map(ops, & &1.id)
+        _ -> []
+      end
+
+    result = lance.()
+
+    case pending_for(did, table, filters) do
+      {:ok, ops} ->
+        if flushed_between?(before, Enum.map(ops, & &1.id)), do: {lance.(), ops}, else: {result, ops}
+
+      _ ->
+        {result, []}
+    end
+  end
+
+  defp apply_get(result, _record_id, _did, []), do: result
+
+  defp apply_get(result, record_id, did, ops) do
+    record_ops = for %{record_id: ^record_id, op: op} <- ops, do: op
+
+    case {record_ops, result} do
+      {[], _} -> result
+      {_, {:ok, doc}} -> {:ok, apply_ops(doc, record_id, did, record_ops)}
+      {_, {:error, :not_found}} -> {:ok, apply_ops(nil, record_id, did, record_ops)}
+      _ -> result
+    end
+  end
+
+  defp apply_list({:ok, rows}, did, opts, [_ | _] = ops) do
+    by_id = Map.new(rows, &{&1["id"], &1})
+
+    merged =
+      ops
+      |> Enum.group_by(& &1.record_id, & &1.op)
+      |> Enum.reduce(by_id, fn {id, id_ops}, acc ->
+        Map.put(acc, id, apply_ops(Map.get(acc, id), id, did, id_ops))
+      end)
+      |> Map.values()
+
+    sorted = Enum.sort_by(merged, & &1["id"], if(opts[:descending], do: :desc, else: :asc))
+    {:ok, if(limit = opts[:limit], do: Enum.take(sorted, limit), else: sorted)}
+  end
+
+  defp apply_list(result, _did, _opts, _ops), do: result
 
   @doc """
   Combines a list of write operations (oldest first) into one, with the
@@ -188,7 +272,7 @@ defmodule Przma.Chat.Buffer do
       end)
 
     Db.all(
-      "SELECT record_id, op FROM przma_chat.write_queue WHERE #{Enum.join(where, " AND ")} ORDER BY id LIMIT #{@max_pending}",
+      "SELECT id, record_id, op FROM przma_chat.write_queue WHERE #{Enum.join(where, " AND ")} ORDER BY id LIMIT #{@max_pending}",
       params
     )
   end

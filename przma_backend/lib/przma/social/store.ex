@@ -32,7 +32,7 @@ defmodule Przma.Social.Store do
 
   # Chat tables: Lance + the writes still waiting in Przma.Chat.Buffer.
   def get(did, "chat", table, id, opts),
-    do: Przma.Chat.Buffer.merge_get(did, table, id, direct_get(did, "chat", table, id, opts))
+    do: Przma.Chat.Buffer.merge_get(did, table, id, fn -> direct_get(did, "chat", table, id, opts) end)
 
   def get(did, namespace, table, id, opts), do: direct_get(did, namespace, table, id, opts)
 
@@ -90,7 +90,7 @@ defmodule Przma.Social.Store do
   def list(did, namespace, table, opts \\ []) do
     {uri_opts, range_opts} = Keyword.split(opts, [:space])
 
-    result =
+    read = fn ->
       with {:ok, raw} <- PzdbConnector.read_range(actor(did), uri(did, namespace, table, "read", uri_opts), range_opts),
            {:ok, rows} when is_list(rows) <- Jason.decode(raw) do
         {:ok, rows}
@@ -98,11 +98,13 @@ defmodule Przma.Social.Store do
         {:error, _} = err -> err
         _ -> {:error, :invalid_document}
       end
+    end
 
-    # Chat tables: add the writes still waiting in Przma.Chat.Buffer.
+    # Chat tables: add the writes still waiting in Przma.Chat.Buffer
+    # (read so that a flush running at the same moment cannot hide a row).
     if namespace == "chat" and Keyword.get(opts, :space, "private") == "private",
-      do: Przma.Chat.Buffer.merge_list(did, table, range_opts, result),
-      else: result
+      do: Przma.Chat.Buffer.merge_list_read(did, table, range_opts, read),
+      else: read.()
   end
 
   # ── private ──────────────────────────────────────────────────────────
