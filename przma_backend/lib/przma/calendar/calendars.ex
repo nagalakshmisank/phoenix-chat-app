@@ -37,9 +37,14 @@ defmodule Przma.Calendar.Calendars do
   @doc "One calendar the caller can see, with my_role."
   def get_for(did, calendar_id) do
     with {:ok, %{calendar: calendar, role: role}} <- Access.resolve(did, calendar_id) do
-      {:ok, Map.put(calendar, "my_role", role)}
+      {:ok, calendar |> Map.put("my_role", role) |> viewer_default(role)}
     end
   end
+
+  # "Default" is personal: someone else's calendar shared with me is never
+  # MY default, even when it is the owner's default.
+  defp viewer_default(calendar, "owner"), do: calendar
+  defp viewer_default(calendar, _role), do: Map.put(calendar, "is_default", false)
 
   @doc """
   Every calendar the caller can see: own calendars, calendars shared with
@@ -60,7 +65,7 @@ defmodule Przma.Calendar.Calendars do
       for id <- shared,
           not Enum.any?(own, &(&1["calendar_id"] == id)),
           {:ok, calendar} <- [get_for(did, id)],
-          do: calendar
+          do: Map.put(calendar, "is_default", false)
 
     {:ok, own ++ others}
   end
