@@ -1,13 +1,35 @@
 defmodule PRZMAWeb.Graphql.Types.CalendarTypes do
   @moduledoc """
-  Calendar service API. Times are ISO-8601 strings with an offset, e.g.
-  "2026-11-03T17:00:00+05:30" (input) — returned in the event's own offset.
+  Calendar service API. Schedules use JSCalendar (RFC 8984) field names:
+  local "start" + real "timeZone" + "duration" (Phase 1). Query ranges
+  (from / to) are ISO-8601 strings with an offset, e.g.
+  "2026-11-03T17:00:00+05:30"; occurrenceStart / occurrenceEnd come back
+  in the schedule's own zone.
   Logic lives in Przma.Calendar.*; results are string-keyed maps (the
   schema's middleware reads both string and atom keys).
   """
   use Absinthe.Schema.Notation
 
   alias PRZMAWeb.Graphql.Resolvers.CalendarResolver
+
+  @desc "A JSON object (the JSCalendar representation of a schedule)."
+  scalar :calendar_json, name: "CalendarJSON" do
+    serialize & &1
+
+    parse fn
+      %Absinthe.Blueprint.Input.String{value: v} ->
+        case Jason.decode(v) do
+          {:ok, %{} = m} -> {:ok, m}
+          _ -> :error
+        end
+
+      %Absinthe.Blueprint.Input.Null{} ->
+        {:ok, nil}
+
+      _ ->
+        :error
+    end
+  end
 
   # ── objects ──────────────────────────────────────────────────────────
 
@@ -49,20 +71,25 @@ defmodule PRZMAWeb.Graphql.Types.CalendarTypes do
     field :name, :string
   end
 
-  object :calendar_recurrence do
+  @desc "JSCalendar RecurrenceRule"
+  object :calendar_recurrence_rule do
     @desc "daily | weekly | monthly | yearly"
-    field :freq, :string
+    field :frequency, :string
     field :interval, :integer
-    @desc "weekly: MO TU WE TH FR SA SU"
+    @desc "weekly only: mo tu we th fr sa su"
     field :by_day, list_of(:string)
     field :count, :integer
+    @desc "Local time in the schedule's timeZone, e.g. 2027-03-31T23:59:59"
     field :until, :string
-    field :exdates, list_of(:string)
   end
 
-  @desc "One occurrence of an event (a repeating event appears once per occurrence), or a holiday."
+  @desc """
+  One occurrence of a schedule (a repeating one appears once per
+  occurrence), or a holiday. Field names follow JSCalendar (RFC 8984);
+  `jscalendar` is the whole standard object.
+  """
   object :calendar_event do
-    @desc "event | holiday"
+    @desc "event | task | holiday"
     field :kind, :string
     field :event_id, :string
     field :calendar_id, :string
@@ -72,40 +99,91 @@ defmodule PRZMAWeb.Graphql.Types.CalendarTypes do
       resolve fn parent, _, _ -> PRZMAWeb.Graphql.Names.name(parent, :owner_did) end
     end
     field :created_by, :string
+    field :edited_by, :string
+
+    @desc "JSCalendar @type: Event | Task"
+    field :type, :string
+    field :uid, :string
     field :title, :string
     field :description, :string
     field :location, :string
-    @desc "Shared notes: everyone who can see the event"
+    @desc "Local start time, no offset, e.g. 2026-12-15T10:00:00 (read it with timeZone)"
+    field :start, :string
+    @desc "IANA zone, e.g. Asia/Kolkata, America/New_York"
+    field :time_zone, :string
+    @desc "ISO-8601 duration, e.g. PT1H, PT30M, P1D (events)"
+    field :duration, :string
+    @desc "true = all-day"
+    field :show_without_time, :boolean
+    @desc "Tasks: local due time"
+    field :due, :string
+    @desc "Tasks: needs-action | in-process | completed | failed | cancelled (this occurrence)"
+    field :progress, :string
+    field :recurrence_rules, list_of(:calendar_recurrence_rule)
+    @desc "recurrenceIds of skipped occurrences"
+    field :excluded_occurrences, list_of(:string)
+    field :is_recurring, :boolean
+    @desc "Alert offsets before the start (tasks: due), e.g. -PT15M, -P1D"
+    field :alerts, list_of(:string)
+    @desc "public | private (private: viewers only see Busy)"
+    field :privacy, :string
+    @desc "busy | free (free = does not block free/busy or clash warnings)"
+    field :free_busy_status, :string
+    @desc "confirmed | cancelled"
+    field :status, :string
+    @desc "#RRGGBB"
+    field :color, :string
+    field :sequence, :integer
+    field :created, :string
+    field :updated, :string
+
+    @desc "Shared notes: everyone who can see the schedule"
     field :notes, :string
     @desc "My private note (only I can see it)"
     field :my_note, :string
-    @desc "#RRGGBB"
-    field :color, :string
-    field :category, :string
     @desc "meeting | appointment | birthday | ... (see scheduleTypes)"
     field :schedule_type, :string
-    field :all_day, :boolean
+    field :category, :string
     field :assigned_to, :string
     field :attachments, list_of(:calendar_attachment)
-    @desc "Minutes before the start"
-    field :reminders, list_of(:integer)
-    field :recurrence, :calendar_recurrence
-    field :is_recurring, :boolean
-    @desc "Series start / end"
-    field :starts_at, :string
-    field :ends_at, :string
-    @desc "This occurrence's start / end"
+
+    @desc "This occurrence as ISO time with offset, e.g. 2026-12-15T10:00:00+05:30"
     field :occurrence_start, :string
     field :occurrence_end, :string
-    field :utc_offset_min, :integer
-    @desc "confirmed | cancelled"
-    field :status, :string
-    @desc "owner | editor | viewer | guest (invited to this event only)"
+    @desc "This occurrence's key (its local start), for skipOccurrence / completeTask"
+    field :recurrence_id, :string
+    @desc "true = private schedule shown to a viewer: only the time is real"
+    field :is_masked, :boolean
+    @desc "owner | editor | viewer | guest (invited to this schedule only)"
     field :my_role, :string
-    field :edited_by, :string
+    @desc "The whole JSCalendar object (masked for private schedules)"
+    field :jscalendar, :calendar_json
+
     @desc "Holidays only: public | optional | festival"
     field :holiday_kind, :string
     field :region, :string
+  end
+
+  object :calendar_time_block do
+    field :start, :string
+    field :end, :string
+  end
+
+  @desc "Busy times of one person (no titles). visible = false: their calendar is not shared with you."
+  object :calendar_free_busy do
+    field :did, :string
+    field :name, :string do
+      resolve fn parent, _, _ -> PRZMAWeb.Graphql.Names.name(parent, :did) end
+    end
+    field :visible, :boolean
+    field :busy, list_of(:calendar_time_block)
+  end
+
+  object :calendar_free_slots do
+    @desc "Times when everyone is free (in the requested timeZone)"
+    field :slots, list_of(:calendar_time_block)
+    @desc "People whose calendar we could not check"
+    field :hidden, list_of(:string)
   end
 
   object :calendar_invite do
@@ -119,7 +197,7 @@ defmodule PRZMAWeb.Graphql.Types.CalendarTypes do
     field :invitee_nickname, :string do
       resolve fn parent, _, _ -> PRZMAWeb.Graphql.Names.nickname(parent, :invitee_did) end
     end
-    @desc "pending | accepted | tentative | declined"
+    @desc "needs-action | accepted | tentative | declined (JSCalendar participationStatus)"
     field :rsvp, :string
     field :invited_by, :string
     field :invited_at, :string
@@ -142,33 +220,54 @@ defmodule PRZMAWeb.Graphql.Types.CalendarTypes do
     field :name, :string
   end
 
-  input_object :calendar_recurrence_input do
-    field :freq, non_null(:string)
+  input_object :calendar_recurrence_rule_input do
+    @desc "daily | weekly | monthly | yearly"
+    field :frequency, non_null(:string)
     field :interval, :integer
+    @desc "weekly only: mo tu we th fr sa su"
     field :by_day, list_of(:string)
+    @desc "count OR until, not both"
     field :count, :integer
+    @desc "Local time, e.g. 2027-03-31T23:59:59"
     field :until, :string
-    field :exdates, list_of(:string)
   end
 
-  @desc "Fields you leave out are not changed (update). Send null to clear a field."
+  @desc """
+  A schedule in JSCalendar terms. Fields you leave out are not changed
+  (update). Send null to clear a field.
+  """
   input_object :calendar_event_input do
+    @desc "Event (default) | Task"
+    field :type, :string
     field :title, :string
     field :description, :string
     field :location, :string
+    @desc "Local start, no offset: 2026-12-15T10:00:00"
+    field :start, :string
+    @desc "IANA zone; default = the calendar's timezone"
+    field :time_zone, :string
+    @desc "Events: PT1H (default), PT30M, P1D ..."
+    field :duration, :string
+    @desc "true = all-day"
+    field :show_without_time, :boolean
+    @desc "Tasks: local due time, e.g. 2027-01-01T18:00:00"
+    field :due, :string
+    @desc "At most one rule"
+    field :recurrence_rules, list_of(:calendar_recurrence_rule_input)
+    @desc "Offsets before the start / due: [\"-PT15M\", \"-P1D\"] (max 5). [] = no alerts"
+    field :alerts, list_of(:string)
+    @desc "public (default) | private"
+    field :privacy, :string
+    @desc "busy (default for events) | free"
+    field :free_busy_status, :string
     field :notes, :string
     @desc "#RRGGBB, e.g. #1565C0"
     field :color, :string
     field :category, :string
     @desc "One of scheduleTypes"
     field :schedule_type, :string
-    field :starts_at, :string
-    field :ends_at, :string
-    field :all_day, :boolean
     field :assigned_to, :string
     field :attachments, list_of(:calendar_attachment_input)
-    field :reminders, list_of(:integer)
-    field :recurrence, :calendar_recurrence_input
   end
 
   # ── queries ──────────────────────────────────────────────────────────
@@ -228,6 +327,57 @@ defmodule PRZMAWeb.Graphql.Types.CalendarTypes do
       arg :from, non_null(:string)
       arg :to, non_null(:string)
       resolve &CalendarResolver.holidays/2
+    end
+
+    @desc "My tasks with a due time in [from, to). status: open (default) | done | all"
+    field :my_tasks, list_of(:calendar_event) do
+      arg :from, non_null(:string)
+      arg :to, non_null(:string)
+      arg :status, :string
+      resolve &CalendarResolver.my_tasks/2
+    end
+
+    @desc "Overlap warning: my busy schedules that clash with [start, end). excludeEventId = the one being edited."
+    field :check_conflicts, list_of(:calendar_event) do
+      arg :start, non_null(:string)
+      arg :end, non_null(:string)
+      arg :exclude_event_id, :string
+      resolve &CalendarResolver.check_conflicts/2
+    end
+
+    @desc "Busy times (no titles) of people who have me in their contacts. Max 20 people, 62 days."
+    field :free_busy, list_of(:calendar_free_busy) do
+      arg :user_dids, non_null(list_of(non_null(:string)))
+      arg :from, non_null(:string)
+      arg :to, non_null(:string)
+      resolve &CalendarResolver.free_busy/2
+    end
+
+    @desc "Suggested times when I and everyone in userDids are free, inside working hours."
+    field :common_free_slots, :calendar_free_slots do
+      arg :user_dids, non_null(list_of(non_null(:string)))
+      arg :from, non_null(:string)
+      arg :to, non_null(:string)
+      @desc "Default 30"
+      arg :duration_minutes, :integer
+      @desc "Default Asia/Kolkata"
+      arg :time_zone, :string
+      @desc "HH:MM, default 09:00"
+      arg :work_start, :string
+      @desc "HH:MM, default 18:00"
+      arg :work_end, :string
+      @desc "Default true (Mon-Fri)"
+      arg :weekdays_only, :boolean
+      @desc "Slot start step, default 30"
+      arg :step_minutes, :integer
+      @desc "Default 10, max 50"
+      arg :limit, :integer
+      resolve &CalendarResolver.common_free_slots/2
+    end
+
+    @desc "Common IANA time zones for a picker (any valid IANA name is accepted)."
+    field :time_zones, list_of(:string) do
+      resolve &CalendarResolver.time_zones/2
     end
   end
 
@@ -309,7 +459,7 @@ defmodule PRZMAWeb.Graphql.Types.CalendarTypes do
       resolve &CalendarResolver.cancel_event/2
     end
 
-    @desc "Repeating events: skip one occurrence (pass its occurrenceStart)."
+    @desc "Repeating schedules: skip one occurrence (pass its occurrenceStart or recurrenceId)."
     field :skip_occurrence, :boolean do
       arg :calendar_id, non_null(:string)
       arg :event_id, non_null(:string)
@@ -337,6 +487,22 @@ defmodule PRZMAWeb.Graphql.Types.CalendarTypes do
       arg :event_id, non_null(:string)
       arg :user_did, non_null(:string)
       resolve &CalendarResolver.remove_invite/2
+    end
+
+    @desc "Tasks: mark done. Repeating task: pass occurrence (occurrenceStart or recurrenceId)."
+    field :complete_task, :calendar_event do
+      arg :calendar_id, non_null(:string)
+      arg :event_id, non_null(:string)
+      arg :occurrence, :string
+      resolve &CalendarResolver.complete_task/2
+    end
+
+    @desc "Tasks: mark not done again."
+    field :reopen_task, :calendar_event do
+      arg :calendar_id, non_null(:string)
+      arg :event_id, non_null(:string)
+      arg :occurrence, :string
+      resolve &CalendarResolver.reopen_task/2
     end
 
     @desc "My private note on an event (empty string clears it)."

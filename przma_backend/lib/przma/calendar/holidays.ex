@@ -102,15 +102,22 @@ defmodule Przma.Calendar.Holidays do
 
     %{
       "kind" => "holiday",
+      "type" => "Event",
       "event_id" => row["id"],
       "title" => row["name"],
       "holiday_kind" => row["holiday_kind"],
       "region" => row["region"],
-      "all_day" => true,
+      "show_without_time" => true,
+      "start" => Date.to_iso8601(date) <> "T00:00:00",
+      "time_zone" => "Asia/Kolkata",
+      "duration" => "P1D",
+      "privacy" => "public",
+      "free_busy_status" => "free",
       "status" => "confirmed",
-      "starts_at" => Ids.to_local_iso(start, @ist_offset_min),
       "occurrence_start" => Ids.to_local_iso(start, @ist_offset_min),
+      "occurrence_end" => Ids.to_local_iso(start + 86_400_000_000, @ist_offset_min),
       "my_role" => "viewer",
+      "is_masked" => false,
       "sort_key" => start
     }
   end

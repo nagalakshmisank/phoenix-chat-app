@@ -7,11 +7,13 @@ defmodule Przma.Calendar.Invites do
 
   The pointer is how an invited person sees the event in their agenda even
   though the calendar itself was never shared with them (role "guest").
-  RSVP: pending | accepted | tentative | declined. Accepting queues the
-  event's reminders for that person.
+  RSVP uses the JSCalendar participationStatus words:
+  needs-action | accepted | tentative | declined ("pending" in rows written
+  before Phase 1 is read as needs-action). Accepting queues the
+  schedule's reminders for that person.
   """
 
-  alias Przma.Calendar.{Access, Events, Ids, Live, Reminders, View}
+  alias Przma.Calendar.{Access, Events, Ids, JSCal, Live, Reminders, View}
   alias Przma.Notify.Notifications
   alias Przma.Social.{Directory, Store}
 
@@ -36,7 +38,7 @@ defmodule Przma.Calendar.Invites do
           me,
           "EventInvite",
           "calendar",
-          "#{Directory.display_name(me)} invited you to \"#{event["title"]}\" on #{Ids.human(event["starts_at"], event["utc_offset_min"])}.",
+          "#{Directory.display_name(me)} invited you to \"#{JSCal.title(JSCal.of(event))}\" on #{Events.human_start(event)}.",
           %{"calendar_id" => calendar_id, "event_id" => event_id}
         )
       end
@@ -65,7 +67,7 @@ defmodule Przma.Calendar.Invites do
           me,
           "EventRsvp",
           "calendar",
-          "#{Directory.display_name(me)} #{response} \"#{event["title"]}\".",
+          "#{Directory.display_name(me)} #{response} \"#{JSCal.title(JSCal.of(event))}\".",
           %{"calendar_id" => calendar_id, "event_id" => event_id, "rsvp" => response}
         )
       end
@@ -88,11 +90,18 @@ defmodule Przma.Calendar.Invites do
     end
   end
 
-  @doc "Guest list of an event — anyone who can see the event may read it."
+  @doc """
+  Guest list of a schedule — anyone who can see the schedule may read it,
+  except viewers of a PRIVATE schedule (they only see "Busy").
+  """
   def list(%{did: me}, calendar_id, event_id) do
-    with {:ok, %{owner: owner}} <- Events.visible(me, calendar_id, event_id),
+    with {:ok, %{owner: owner, event: event, role: role}} <- Events.visible(me, calendar_id, event_id),
+         false <- View.masked?(event, role, me),
          {:ok, rows} <- Store.list(owner, "calendar", "invites", prefix: Ids.invite_prefix(calendar_id, event_id), limit: 1000) do
       {:ok, for(%{"status" => "active"} = row <- rows, do: View.invite(row))}
+    else
+      true -> {:ok, []}
+      err -> err
     end
   end
 
@@ -125,7 +134,7 @@ defmodule Przma.Calendar.Invites do
              "calendar_id" => calendar_id,
              "event_id" => event_id,
              "invitee_did" => did,
-             "rsvp" => "pending",
+             "rsvp" => "needs-action",
              "invited_by" => me,
              "invited_at" => Ids.now_us(),
              "status" => "active"

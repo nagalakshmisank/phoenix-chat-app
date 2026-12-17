@@ -22,6 +22,29 @@ defmodule PRZMAWeb.Graphql.Resolvers.CalendarResolver do
   def holidays(%{region: region, from: from, to: to}, res),
     do: run(res, fn _me -> Calendar.holidays(region, from, to) end)
 
+  # Phase 1: tasks, overlap warning, free/busy, time zones
+  def my_tasks(%{from: from, to: to} = args, res),
+    do: run(res, fn me -> Calendar.my_tasks(me, from, to, args[:status] || "open") end)
+
+  def check_conflicts(%{start: s, end: e} = args, res),
+    do: run(res, fn me -> Calendar.check_conflicts(me, s, e, args[:exclude_event_id]) end)
+
+  def free_busy(%{user_dids: dids, from: from, to: to}, res),
+    do: run(res, fn me -> Calendar.free_busy(me, dids, from, to) end)
+
+  def common_free_slots(%{user_dids: dids, from: from, to: to} = args, res) do
+    opts = Map.take(args, [:duration_minutes, :time_zone, :work_start, :work_end, :weekdays_only, :step_minutes, :limit])
+    run(res, fn me -> Calendar.common_free_slots(me, dids, from, to, opts) end)
+  end
+
+  def time_zones(_args, _res), do: {:ok, Calendar.time_zones()}
+
+  def complete_task(%{calendar_id: cal, event_id: ev} = args, res),
+    do: run(res, fn me -> Calendar.complete_task(me, cal, ev, args[:occurrence]) end)
+
+  def reopen_task(%{calendar_id: cal, event_id: ev} = args, res),
+    do: run(res, fn me -> Calendar.reopen_task(me, cal, ev, args[:occurrence]) end)
+
   # calendars
   def create_calendar(args, res), do: run(res, fn me -> Calendar.create_calendar(me, args) end)
   def update_calendar(%{calendar_id: id} = args, res), do: run(res, fn me -> Calendar.update_calendar(me, id, args) end)

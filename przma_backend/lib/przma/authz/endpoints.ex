@@ -193,6 +193,12 @@ defmodule Przma.Authz.Endpoints do
     {@m, "rsvpEvent", "calendar:rw", "calendar.basic", 60},
     {@m, "removeInvite", "calendar:rw", "calendar.basic", 30},
     {@m, "setPrivateNote", "calendar:rw", "calendar.basic", 60},
+    # ── calendar upgrade phase 1 (JSCalendar, tasks, overlap warning) ──
+    {@q, "myTasks", "calendar:read", "calendar.basic", 120},
+    {@q, "checkConflicts", "calendar:read", "calendar.basic", 120},
+    {@q, "timeZones", "calendar:read", "calendar.basic", 60},
+    {@m, "completeTask", "calendar:rw", "calendar.basic", 60},
+    {@m, "reopenTask", "calendar:rw", "calendar.basic", 60},
     # ── calendar (phase 2, ready for when that code is merged) ─────────
     {@m, "createPoll", "calendar:plus", "calendar.polls", 20},
     {@m, "createShareLink", "calendar:plus", "calendar.share_links", 20},

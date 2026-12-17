@@ -10,7 +10,7 @@ defmodule Przma.Calendar.Calendars do
   created_at, updated_at, ...), which is why the kind is "calendar_type".
   """
 
-  alias Przma.Calendar.{Access, Ids, Live, Validate}
+  alias Przma.Calendar.{Access, Ids, Live, Validate, Zone}
   alias Przma.Social.Store
 
   @types ~w(personal family friends business school)
@@ -70,9 +70,10 @@ defmodule Przma.Calendar.Calendars do
     {:ok, own ++ others}
   end
 
-  @doc "Owner only: name, color (#RRGGBB), timezone, region."
+  @doc "Owner only: name, color (#RRGGBB), timezone (IANA name, e.g. America/New_York), region."
   def update(%{did: did}, calendar_id, attrs) do
     with {:ok, color} <- Validate.color(attrs[:color]),
+         :ok <- valid_zone(attrs[:timezone]),
          {:ok, %{owner: owner, calendar: calendar}} <- Access.resolve_owner(did, calendar_id) do
       changes =
         %{}
@@ -142,6 +143,7 @@ defmodule Przma.Calendar.Calendars do
 
     with :ok <- if(type in @types, do: :ok, else: {:error, :invalid_calendar_type}),
          {:ok, color} <- Validate.color(attrs[:color]),
+         :ok <- valid_zone(attrs[:timezone]),
          name when is_binary(name) <- clean_name(attrs[:name] || "Calendar") || {:error, :invalid_name} do
       calendar = %{
         "calendar_id" => id,
@@ -206,6 +208,10 @@ defmodule Przma.Calendar.Calendars do
   defp default_color("business"), do: "#1565C0"
   defp default_color("school"), do: "#6A1B9A"
   defp default_color(_), do: "#00838F"
+
+  # nil = not sent (create uses the default zone)
+  defp valid_zone(nil), do: :ok
+  defp valid_zone(tz), do: if(Zone.valid?(tz), do: :ok, else: {:error, :invalid_time_zone})
 
   defp put_if(map, _key, nil), do: map
   defp put_if(map, _key, false), do: map

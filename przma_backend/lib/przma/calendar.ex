@@ -23,7 +23,7 @@ defmodule Przma.Calendar do
       {system}/calendar/public/holidays.lance        regional holidays
   """
 
-  alias Przma.Calendar.{Calendars, Events, Holidays, Invites, Notes, Shares}
+  alias Przma.Calendar.{Calendars, Events, FreeBusy, Holidays, Invites, Notes, Shares, Zone}
 
   # calendars
   defdelegate ensure_default_calendar(did), to: Calendars, as: :ensure_default
@@ -45,10 +45,23 @@ defmodule Przma.Calendar do
   defdelegate create_event(me, calendar_id, input), to: Events, as: :create
   defdelegate update_event(me, calendar_id, event_id, input), to: Events, as: :update
   defdelegate cancel_event(me, calendar_id, event_id), to: Events, as: :cancel
-  defdelegate skip_occurrence(me, calendar_id, event_id, occurrence_iso), to: Events
+  defdelegate skip_occurrence(me, calendar_id, event_id, occurrence), to: Events
   defdelegate get_event(me, calendar_id, event_id), to: Events, as: :get
   defdelegate calendar_events(me, calendar_id, from_iso, to_iso), to: Events, as: :list_calendar
   defdelegate agenda(me, from_iso, to_iso, calendar_ids \\ nil), to: Events
+
+  # Phase 1: tasks, overlap warning, free/busy, time zones
+  def complete_task(me, calendar_id, event_id, occurrence \\ nil),
+    do: Events.set_progress(me, calendar_id, event_id, occurrence, "completed")
+
+  def reopen_task(me, calendar_id, event_id, occurrence \\ nil),
+    do: Events.set_progress(me, calendar_id, event_id, occurrence, "needs-action")
+
+  defdelegate my_tasks(me, from_iso, to_iso, status \\ "open"), to: Events, as: :tasks
+  defdelegate check_conflicts(me, start_iso, end_iso, exclude_event_id \\ nil), to: Events, as: :conflicts
+  defdelegate free_busy(me, dids, from_iso, to_iso), to: FreeBusy
+  defdelegate common_free_slots(me, dids, from_iso, to_iso, opts), to: FreeBusy
+  def time_zones, do: Zone.common()
 
   # invites, notes, holidays
   defdelegate invite(me, calendar_id, event_id, dids), to: Invites

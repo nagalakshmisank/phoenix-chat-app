@@ -1,7 +1,9 @@
 defmodule Przma.Calendar.Reminders do
   @moduledoc """
-  Reminder queue. Each event carries "reminders" = minutes before the
-  start, e.g. [15, 1440] = 15 minutes and 1 day before.
+  Reminder queue. Each schedule carries JSCalendar "alerts", e.g.
+  {"a1": {"trigger": {"offset": "-PT15M"}}} = 15 minutes before the start
+  (tasks: before the due time). JSCal.alert_minutes/1 turns them into
+  minutes, e.g. [15, 1440].
 
   One row per (person, event, minutes) for the NEXT occurrence only, in a
   shared table owned by the calendar system DID, with an id that starts
@@ -26,12 +28,12 @@ defmodule Przma.Calendar.Reminders do
 
   require Logger
 
-  alias Przma.Calendar.{Calendars, Events, Ids, Recurrence}
+  alias Przma.Calendar.{Calendars, Events, Ids, JSCal, Recurrence, Zone}
   alias Przma.Notify.Notifications
 
   @doc "Queues the next reminder(s) of `event` for `did`."
   def schedule(did, event) do
-    Enum.each(event["reminders"] || [], &schedule_one(did, event, &1, nil))
+    Enum.each(JSCal.alert_minutes(JSCal.of(event)), &schedule_one(did, event, &1, nil))
     :ok
   end
 
@@ -43,13 +45,16 @@ defmodule Przma.Calendar.Reminders do
 
     result =
       with {:ok, event} <- Events.fetch_active(owner, cal, ev_id),
-           true <- minutes in (event["reminders"] || []),
+           js = JSCal.of(event),
+           true <- minutes in JSCal.alert_minutes(js),
            {:ok, _} <- Events.visible(did, cal, ev_id) do
-        if Recurrence.occurs?(event, occ), do: send_notification(did, event, occ, minutes)
-        # Next occurrence of a repeating event (same id as an update would
+        rid = Recurrence.rid_at(js, occ)
+        due? = rid != nil and not (JSCal.task?(js) and JSCal.progress(js, rid) in ~w(completed cancelled))
+        if due?, do: send_notification(did, event, js, occ, minutes)
+        # Next occurrence of a repeating schedule (same id as an update would
         # queue, so it is written once even if both happen).
-        if event["recurrence"], do: schedule_one(did, event, minutes, occ)
-        if Recurrence.occurs?(event, occ), do: "sent", else: "skipped"
+        if JSCal.recurring?(js), do: schedule_one(did, event, minutes, occ)
+        if due?, do: "sent", else: "skipped"
       else
         _ -> "skipped"
       end
@@ -67,7 +72,7 @@ defmodule Przma.Calendar.Reminders do
     now = Ids.now_us()
     floor = Enum.max([now + lead, after_occ || 0])
 
-    case Recurrence.next_after(event, floor) do
+    case Recurrence.next_after(JSCal.of(event), floor) do
       nil ->
         :ok
 
@@ -87,8 +92,10 @@ defmodule Przma.Calendar.Reminders do
     end
   end
 
-  defp send_notification(did, event, occ, minutes) do
-    text = "Reminder: \"#{event["title"]}\" #{lead_text(minutes)} — #{Ids.human(occ, event["utc_offset_min"])}"
+  defp send_notification(did, event, js, occ, minutes) do
+    tz = JSCal.time_zone(js)
+    what = if JSCal.task?(js), do: "Task due", else: "Reminder"
+    text = "#{what}: \"#{JSCal.title(js)}\" #{lead_text(minutes)} — #{Zone.human(occ, tz)}"
 
     Notifications.send(
       [did],
@@ -99,7 +106,7 @@ defmodule Przma.Calendar.Reminders do
       %{
         "calendar_id" => event["calendar_id"],
         "event_id" => event["event_id"],
-        "occurrence_start" => Ids.to_local_iso(occ, event["utc_offset_min"])
+        "occurrence_start" => Zone.to_iso(occ, tz)
       }
     )
   end

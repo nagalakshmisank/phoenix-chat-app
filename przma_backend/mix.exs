@@ -55,6 +55,9 @@ defmodule Przma.MixProject do
       {:hackney, "~> 1.20"},
       {:ecto_sql, "~> 3.11"},
       {:postgrex, ">= 0.0.0"},
+      # Calendar Phase 1: real time zones (IANA database) for JSCalendar
+      # "timeZone" — daylight saving for US / Europe users.
+      {:tzdata, "~> 1.1"},
       {:cowlib, "~> 2.13.0", override: true},
       # Pinned below 2.2 — ranch 2.2+ calls :proc_lib.set_label/1,
       # which only exists on OTP 27+. This container runs OTP 26

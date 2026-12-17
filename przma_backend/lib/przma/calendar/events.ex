@@ -1,56 +1,56 @@
 defmodule Przma.Calendar.Events do
   @moduledoc """
-  Events: create, update, cancel, skip one occurrence, read one, and read
-  a date range (one calendar or the caller's whole agenda).
+  Schedules (events and tasks): create, update, cancel, skip one
+  occurrence, complete a task, read one, read a date range (one calendar
+  or the caller's whole agenda), and find clashes.
 
       {calendar owner}/calendar/private/events.lance   {calendar_id}-{event_id}
 
-  An event always lives in the database of the CALENDAR's owner, whoever
-  created it (an editor adding to a shared Family calendar writes into the
-  owner's database). Repeating events are one row, expanded on read
+  Each row stores the schedule in the JSCalendar format under "jscal",
+  plus search-helper columns (see Przma.Calendar.JSCal). A schedule
+  always lives in the database of the CALENDAR's owner, whoever created
+  it. Repeating schedules are one row, expanded on read
   (Przma.Calendar.Recurrence). Cancel = status "cancelled" (no deletes).
 
-  Who can see an event: anyone with a role on its calendar (Access), plus
-  people invited to that single event (role "guest", see Invites).
+  Who can see a schedule: anyone with a role on its calendar (Access),
+  plus people invited to that single schedule (role "guest", see Invites).
+  A PRIVATE schedule shows only "Busy" to viewers (see View.masked?/3).
   """
 
-  alias Przma.Calendar.{Access, Calendars, Holidays, Ids, Invites, Live, Notes, Recurrence, Reminders, Rows, Validate, View}
+  alias Przma.Calendar.{Access, Calendars, Holidays, Ids, Invites, JSCal, Live, Notes, Recurrence, Reminders, Rows, View, Zone}
   alias Przma.Notify.Notifications
   alias Przma.Social.{Directory, Store}
 
-  @text_fields %{
-    title: 200,
-    description: 5_000,
-    location: 300,
-    notes: 10_000,
-    category: 50
-  }
-  @max_reminders 5
-  @max_reminder_minutes 40_320
   @max_range_days 400
+  @legacy_keys ~w(starts_at ends_at utc_offset_min recurrence reminders title description location notes
+                  color category schedule_type all_day assigned_to attachments)
+  @timing_keys ~w(start due timeZone duration showWithoutTime recurrenceRules recurrenceOverrides alerts)
 
   # ── writes ───────────────────────────────────────────────────────────
 
   def create(%{did: me}, calendar_id, input) do
     with {:ok, ctx} <- Access.resolve_edit(me, calendar_id),
-         {:ok, fields} <- build(input, nil),
-         :ok <- if(is_binary(fields["title"]), do: :ok, else: {:error, :title_required}),
-         :ok <- if(is_integer(fields["starts_at"]), do: :ok, else: {:error, :starts_at_required}) do
+         {:ok, js} <- JSCal.build(input, nil, %{time_zone: calendar_zone(ctx)}) do
       event_id = Ids.event_id()
+      js = JSCal.stamp(js, event_id, Ids.now_us(), nil)
 
-      event =
-        Map.merge(fields, %{
+      row =
+        js
+        |> JSCal.index()
+        |> Map.merge(%{
           "event_id" => event_id,
           "calendar_id" => calendar_id,
           "owner_did" => ctx.owner,
           "created_by" => me,
-          "status" => "confirmed"
+          "status" => "confirmed",
+          "format" => "jscalendar",
+          "jscal" => js
         })
 
-      with :ok <- Store.put(ctx.owner, "calendar", "events", Ids.event_row(calendar_id, event_id), event) do
-        Reminders.schedule(me, event)
+      with :ok <- Store.put(ctx.owner, "calendar", "events", Ids.event_row(calendar_id, event_id), row) do
+        Reminders.schedule(me, row)
         Live.publish(calendar_id, "event_created", me, %{"event_id" => event_id})
-        {:ok, View.event(event, event["starts_at"], ctx.role)}
+        {:ok, View.event(row, nil, ctx.role)}
       end
     end
   end
@@ -58,108 +58,181 @@ defmodule Przma.Calendar.Events do
   @doc "Changes only the fields sent. Editors and owner only."
   def update(%{did: me}, calendar_id, event_id, input) do
     with {:ok, ctx} <- Access.resolve_edit(me, calendar_id),
-         {:ok, event} <- fetch_active(ctx.owner, calendar_id, event_id),
-         {:ok, changes} <- build(input, event) do
-      changes = Map.merge(changes, %{"edited_by" => me, "edited_at" => Ids.now_us()})
-      updated = Map.merge(event, changes)
-
-      with :ok <- Store.put(ctx.owner, "calendar", "events", Ids.event_row(calendar_id, event_id), changes) do
-        if timing_changed?(changes), do: reschedule_all(ctx.owner, updated)
-        tell_invitees(me, ctx.owner, updated, "EventUpdated", "updated")
-        Live.publish(calendar_id, "event_updated", me, %{"event_id" => event_id})
-        {:ok, View.event(updated, updated["starts_at"], ctx.role, Notes.get(me, event_id))}
+         {:ok, row} <- fetch_active(ctx.owner, calendar_id, event_id),
+         old = JSCal.of(row),
+         {:ok, js} <- JSCal.build(input, old, %{time_zone: calendar_zone(ctx)}) do
+      js = JSCal.stamp(js, event_id, Ids.now_us(), old)
+      save(ctx.owner, me, row, js, old, "updated")
+      |> case do
+        {:ok, updated} -> {:ok, View.event(updated, nil, ctx.role, Notes.get(me, event_id))}
+        err -> err
       end
     end
   end
 
   def cancel(%{did: me}, calendar_id, event_id) do
     with {:ok, ctx} <- Access.resolve_edit(me, calendar_id),
-         {:ok, event} <- fetch_active(ctx.owner, calendar_id, event_id),
-         :ok <-
-           Store.put(ctx.owner, "calendar", "events", Ids.event_row(calendar_id, event_id), %{
-             "status" => "cancelled",
-             "edited_by" => me,
-             "edited_at" => Ids.now_us()
-           }) do
-      tell_invitees(me, ctx.owner, event, "EventCancelled", "cancelled")
-      Live.publish(calendar_id, "event_cancelled", me, %{"event_id" => event_id})
-      {:ok, true}
-    end
-  end
-
-  @doc "Repeating events: drop one occurrence (e.g. no meeting on a holiday)."
-  def skip_occurrence(%{did: me}, calendar_id, event_id, occurrence_iso) do
-    with {:ok, ctx} <- Access.resolve_edit(me, calendar_id),
-         {:ok, %{"recurrence" => %{} = rule} = event} <- fetch_active(ctx.owner, calendar_id, event_id),
-         {:ok, occ, _} <- Ids.parse_time(occurrence_iso),
-         :ok <- if(Recurrence.occurs?(event, occ), do: :ok, else: {:error, :not_an_occurrence}) do
-      rule = Map.update(rule, "exdates", [occ], &Enum.uniq([occ | &1]))
+         {:ok, row} <- fetch_active(ctx.owner, calendar_id, event_id) do
+      js = row |> JSCal.of() |> JSCal.cancel() |> JSCal.stamp(event_id, Ids.now_us(), JSCal.of(row))
 
       with :ok <-
              Store.put(ctx.owner, "calendar", "events", Ids.event_row(calendar_id, event_id), %{
-               "recurrence" => rule,
+               "status" => "cancelled",
+               "jscal" => js,
+               "format" => "jscalendar",
                "edited_by" => me,
                "edited_at" => Ids.now_us()
              }) do
-        Live.publish(calendar_id, "event_updated", me, %{"event_id" => event_id})
+        tell_invitees(me, ctx.owner, row, "EventCancelled", "cancelled")
+        Live.publish(calendar_id, "event_cancelled", me, %{"event_id" => event_id})
         {:ok, true}
       end
-    else
-      {:ok, _not_recurring} -> {:error, :not_recurring}
-      err -> err
+    end
+  end
+
+  @doc """
+  Repeating schedules: drop one occurrence (e.g. no meeting on a holiday).
+  `occurrence` = its occurrenceStart ("2026-12-22T10:00:00+05:30") or its
+  recurrenceId ("2026-12-22T10:00:00").
+  """
+  def skip_occurrence(%{did: me}, calendar_id, event_id, occurrence) do
+    with {:ok, ctx} <- Access.resolve_edit(me, calendar_id),
+         {:ok, row} <- fetch_active(ctx.owner, calendar_id, event_id),
+         js = JSCal.of(row),
+         :ok <- if(JSCal.recurring?(js), do: :ok, else: {:error, :not_recurring}),
+         {:ok, rid} <- occurrence_id(js, occurrence) do
+      new = js |> JSCal.exclude(rid) |> JSCal.stamp(event_id, Ids.now_us(), js)
+
+      with {:ok, _} <- save(ctx.owner, me, row, new, js, nil), do: {:ok, true}
+    end
+  end
+
+  @doc """
+  Tasks: mark done ("completed") or not done ("needs-action"). For a
+  repeating task pass `occurrence` to tick just that one.
+  Anyone who may edit the calendar, or the person it is assigned to.
+  """
+  def set_progress(%{did: me}, calendar_id, event_id, occurrence, progress) do
+    with {:ok, %{owner: owner, role: role}} <- Access.resolve(me, calendar_id),
+         {:ok, row} <- fetch_active(owner, calendar_id, event_id),
+         js = JSCal.of(row),
+         :ok <- if(JSCal.task?(js), do: :ok, else: {:error, :not_a_task}),
+         :ok <- if(Access.can_edit?(role) or JSCal.vendor(js, :assigned_to) == me, do: :ok, else: {:error, :forbidden}),
+         {:ok, rid} <- task_occurrence(js, occurrence) do
+      new = js |> JSCal.set_progress(rid, progress, Ids.now_us()) |> JSCal.stamp(event_id, Ids.now_us(), js)
+
+      with {:ok, updated} <- save(owner, me, row, new, js, nil) do
+        occ = if rid, do: Enum.find(occurrences_of(updated), &(&1.rid == rid)), else: nil
+        {:ok, View.event(updated, occ, role, Notes.get(me, event_id))}
+      end
     end
   end
 
   # ── reads ────────────────────────────────────────────────────────────
 
-  @doc "One event (series view) with my role and my private note."
+  @doc "One schedule (series view) with my role and my private note."
   def get(%{did: me}, calendar_id, event_id) do
-    with {:ok, %{event: event, role: role}} <- visible(me, calendar_id, event_id) do
-      {:ok, View.event(event, event["starts_at"], role, Notes.get(me, event_id))}
+    with {:ok, %{event: row, role: role}} <- visible(me, calendar_id, event_id) do
+      {:ok, View.event(row, nil, role, Notes.get(me, event_id), View.masked?(row, role, me))}
     end
   end
 
-  @doc "Occurrences in [from, to) of ONE calendar."
+  @doc "Occurrences in [from, to) of ONE calendar, plus its region's holidays."
   def list_calendar(%{did: me}, calendar_id, from_iso, to_iso) do
     with {:ok, from, to} <- range(from_iso, to_iso),
          {:ok, %{owner: owner, role: role, calendar: calendar}} <- Access.resolve(me, calendar_id) do
       notes = Notes.map_for(me)
-      items = expand_calendar(owner, calendar_id, role, notes, from, to)
-      holidays = Holidays.overlay([calendar["region"]], from, to)
-      {:ok, sort(items ++ holidays)}
+
+      items =
+        for {row, occ} <- expand_calendar(owner, calendar_id, from, to),
+            do: View.event(row, occ, role, notes[row["event_id"]], View.masked?(row, role, me))
+
+      {:ok, sort(items ++ Holidays.overlay([calendar["region"]], from, to))}
     end
   end
 
   @doc """
   The caller's agenda for [from, to): every calendar they can see, plus
-  single events they were invited to, plus regional holidays.
+  single schedules they were invited to, plus regional holidays.
   `calendar_ids` narrows it to some calendars (nil = all).
   """
-  def agenda(%{did: me}, from_iso, to_iso, calendar_ids \\ nil) do
+  def agenda(%{did: me} = who, from_iso, to_iso, calendar_ids \\ nil) do
     with {:ok, from, to} <- range(from_iso, to_iso),
          {:ok, calendars} <- Calendars.list_mine(me) do
-      calendars =
-        if calendar_ids, do: Enum.filter(calendars, &(&1["calendar_id"] in calendar_ids)), else: calendars
-
+      calendars = if calendar_ids, do: Enum.filter(calendars, &(&1["calendar_id"] in calendar_ids)), else: calendars
       notes = Notes.map_for(me)
-      seen = MapSet.new(calendars, & &1["calendar_id"])
 
-      from_calendars =
-        Enum.flat_map(calendars, fn c ->
-          expand_calendar(c["owner_did"], c["calendar_id"], c["my_role"], notes, from, to)
-        end)
-
-      from_invites =
-        for row <- Invites.my_invited(me),
-            not MapSet.member?(seen, row["calendar_id"]),
-            {:ok, event} <- [fetch_active(row["owner_did"], row["calendar_id"], row["event_id"])],
-            occ <- Recurrence.occurrences(event, from, to) do
-          View.event(event, occ, "guest", notes[event["event_id"]])
-        end
+      items =
+        for {row, occ, role} <- collect(who, calendars, from, to),
+            do: View.event(row, occ, role, notes[row["event_id"]], View.masked?(row, role, me))
 
       regions = calendars |> Enum.map(& &1["region"]) |> Enum.reject(&is_nil/1) |> Enum.uniq()
-      {:ok, sort(from_calendars ++ from_invites ++ Holidays.overlay(regions, from, to))}
+      {:ok, sort(items ++ Holidays.overlay(regions, from, to))}
     end
+  end
+
+  @doc "My tasks in [from, to) by due time. status: open | done | all."
+  def tasks(me, from_iso, to_iso, status \\ "open") do
+    with {:ok, items} <- agenda(me, from_iso, to_iso) do
+      tasks = Enum.filter(items, &(&1["kind"] == "task"))
+
+      case status do
+        "open" -> {:ok, Enum.reject(tasks, &(&1["progress"] in ~w(completed cancelled)))}
+        "done" -> {:ok, Enum.filter(tasks, &(&1["progress"] == "completed"))}
+        "all" -> {:ok, tasks}
+        _ -> {:error, :invalid_status}
+      end
+    end
+  end
+
+  @doc """
+  Overlap warning: my schedules that clash with [start, end). Only
+  "busy" events count (not tasks, not "free" events, not holidays).
+  `exclude_event_id` = the schedule being edited.
+  """
+  def conflicts(%{did: me} = who, start_iso, end_iso, exclude_event_id \\ nil) do
+    with {:ok, from, to} <- range(start_iso, end_iso),
+         {:ok, calendars} <- Calendars.list_mine(me) do
+      notes = Notes.map_for(me)
+
+      items =
+        for {row, occ, role} <- collect(who, calendars, from, to),
+            row["event_id"] != exclude_event_id,
+            JSCal.blocks_time?(JSCal.of(row)),
+            occ.start < to and occ.end > from,
+            do: View.event(row, occ, role, notes[row["event_id"]], View.masked?(row, role, me))
+
+      {:ok, sort(items)}
+    end
+  end
+
+  @doc """
+  Busy blocks of `did` in [from, to) (UTC microseconds) for free/busy:
+  schedules on calendars `did` OWNS or EDITS, plus schedules they
+  accepted. No titles, only times. "free" events and tasks are ignored.
+  """
+  def busy_blocks(did, from, to) do
+    {:ok, calendars} = Calendars.list_mine(did)
+    mine = Enum.filter(calendars, &Access.can_edit?(&1["my_role"]))
+
+    own =
+      for c <- mine,
+          {row, occ} <- expand_calendar(c["owner_did"], c["calendar_id"], from, to),
+          JSCal.blocks_time?(JSCal.of(row)),
+          do: {occ.start, occ.end}
+
+    seen = MapSet.new(mine, & &1["calendar_id"])
+
+    invited =
+      for p <- Invites.my_invited(did),
+          p["rsvp"] in ~w(accepted tentative),
+          not MapSet.member?(seen, p["calendar_id"]),
+          {:ok, row} <- [fetch_active(p["owner_did"], p["calendar_id"], p["event_id"])],
+          JSCal.blocks_time?(JSCal.of(row)),
+          occ <- Recurrence.occurrences(JSCal.of(row), from, to),
+          do: {occ.start, occ.end}
+
+    own ++ invited
   end
 
   # ── shared helpers (also used by Invites, Notes, Reminders) ──────────
@@ -177,7 +250,7 @@ defmodule Przma.Calendar.Events do
     end
   end
 
-  @doc "{:ok, %{owner, event, role}} if `did` may see this event (calendar role or invite)."
+  @doc "{:ok, %{owner, event, role}} if `did` may see this schedule (calendar role or invite)."
   def visible(did, calendar_id, event_id) do
     case Access.resolve(did, calendar_id) do
       {:ok, ctx} ->
@@ -198,18 +271,112 @@ defmodule Przma.Calendar.Events do
     end
   end
 
+  @doc "Readable start of a schedule for notification text."
+  def human_start(row) do
+    js = JSCal.of(row)
+
+    case Recurrence.first(js) do
+      %{start: us} -> Zone.human(us, JSCal.time_zone(js))
+      _ -> ""
+    end
+  end
+
   # ── private ──────────────────────────────────────────────────────────
 
-  defp expand_calendar(owner, calendar_id, role, notes, from, to) do
+  # Writes the new object + helper columns; reminders / invitees / live.
+  defp save(owner, me, row, js, old, verb) do
+    cleared = Map.new(@legacy_keys, &{&1, nil})
+
+    changes =
+      cleared
+      |> Map.merge(JSCal.index(js))
+      |> Map.merge(%{"jscal" => js, "format" => "jscalendar", "edited_by" => me, "edited_at" => Ids.now_us()})
+
+    updated = Map.merge(row, changes)
+
+    with :ok <- Store.put(owner, "calendar", "events", Ids.event_row(row["calendar_id"], row["event_id"]), changes) do
+      if timing_changed?(old, js), do: reschedule_all(owner, updated)
+      if verb, do: tell_invitees(me, owner, updated, "EventUpdated", verb)
+      Live.publish(row["calendar_id"], "event_updated", me, %{"event_id" => row["event_id"]})
+      {:ok, updated}
+    end
+  end
+
+  # {row, occurrence, role} for every visible schedule in [from, to).
+  defp collect(%{did: me}, calendars, from, to) do
+    seen = MapSet.new(calendars, & &1["calendar_id"])
+
+    from_calendars =
+      for c <- calendars,
+          {row, occ} <- expand_calendar(c["owner_did"], c["calendar_id"], from, to),
+          do: {row, occ, c["my_role"]}
+
+    from_invites =
+      for p <- Invites.my_invited(me),
+          not MapSet.member?(seen, p["calendar_id"]),
+          {:ok, row} <- [fetch_active(p["owner_did"], p["calendar_id"], p["event_id"])],
+          occ <- Recurrence.occurrences(JSCal.of(row), from, to),
+          do: {row, occ, "guest"}
+
+    from_calendars ++ from_invites
+  end
+
+  defp expand_calendar(owner, calendar_id, from, to) do
     case Rows.all(owner, "events", Ids.event_prefix(calendar_id)) do
       {:ok, rows} ->
-        for %{"status" => "confirmed"} = event <- rows,
-            occ <- Recurrence.occurrences(event, from, to),
-            do: View.event(event, occ, role, notes[event["event_id"]])
+        for %{"status" => "confirmed"} = row <- rows,
+            occ <- Recurrence.occurrences(JSCal.of(row), from, to),
+            do: {row, occ}
 
       _ ->
         []
     end
+  end
+
+  defp occurrences_of(row) do
+    js = JSCal.of(row)
+
+    case Recurrence.first(js) do
+      %{start: s} -> Recurrence.occurrences(js, s, s + 400 * 86_400_000_000)
+      _ -> []
+    end
+  end
+
+  defp occurrence_id(js, occurrence) when is_binary(occurrence) do
+    tz = JSCal.time_zone(js)
+
+    us =
+      case Ids.parse_time(occurrence) do
+        {:ok, us, _} ->
+          us
+
+        _ ->
+          case Zone.parse_local(occurrence) do
+            {:ok, naive} -> Zone.to_utc_us(naive, tz)
+            _ -> nil
+          end
+      end
+
+    case us && Recurrence.rid_at(js, us) do
+      rid when is_binary(rid) -> {:ok, rid}
+      _ -> {:error, :not_an_occurrence}
+    end
+  end
+
+  defp occurrence_id(_js, _), do: {:error, :not_an_occurrence}
+
+  # One-off task: no occurrence needed. Repeating task: occurrence required.
+  defp task_occurrence(js, occurrence) do
+    cond do
+      not JSCal.recurring?(js) -> {:ok, nil}
+      is_binary(occurrence) -> occurrence_id(js, occurrence)
+      true -> {:error, :occurrence_required}
+    end
+  end
+
+  defp calendar_zone(%{calendar: calendar}) do
+    tz = calendar["timezone"]
+    if Zone.valid?(tz), do: tz, else: "Asia/Kolkata"
   end
 
   defp sort(items), do: Enum.sort_by(items, & &1["sort_key"])
@@ -225,175 +392,29 @@ defmodule Przma.Calendar.Events do
     end
   end
 
-  # Builds the stored fields from client input. `existing` = nil on create.
-  defp build(input, existing) do
-    input = Map.new(input, fn {k, v} -> {to_atom_key(k), v} end)
-
-    with {:ok, acc} <- text_fields(input),
-         {:ok, acc} <- color_and_type(input, acc),
-         {:ok, acc} <- times(input, existing, acc),
-         {:ok, acc} <- reminders(input, acc),
-         {:ok, acc} <- recurrence(input, acc),
-         {:ok, acc} <- attachments(input, acc) do
-      acc =
-        acc
-        |> put_present(input, :all_day, "all_day", &(&1 == true))
-        |> put_present(input, :assigned_to, "assigned_to", & &1)
-
-      {:ok, if(existing, do: acc, else: Map.merge(%{"all_day" => false, "reminders" => default_reminders()}, acc))}
-    end
-  end
-
-  # color must be #RRGGBB; schedule_type one of Validate.schedule_types/0
-  defp color_and_type(input, acc) do
-    with {:ok, color} <- Validate.color(input[:color]),
-         {:ok, type} <- Validate.schedule_type(input[:schedule_type]) do
-      acc = if Map.has_key?(input, :color), do: Map.put(acc, "color", color), else: acc
-      acc = if Map.has_key?(input, :schedule_type), do: Map.put(acc, "schedule_type", type), else: acc
-      {:ok, acc}
-    end
-  end
-
-  defp text_fields(input) do
-    Enum.reduce_while(@text_fields, {:ok, %{}}, fn {key, max}, {:ok, acc} ->
-      case Map.fetch(input, key) do
-        :error ->
-          {:cont, {:ok, acc}}
-
-        {:ok, nil} ->
-          if key == :title, do: {:halt, {:error, :title_required}}, else: {:cont, {:ok, Map.put(acc, to_string(key), nil)}}
-
-        {:ok, value} when is_binary(value) ->
-          value = String.trim(value)
-
-          cond do
-            key == :title and value == "" -> {:halt, {:error, :title_required}}
-            String.length(value) > max -> {:halt, {:error, String.to_atom("#{key}_too_long")}}
-            true -> {:cont, {:ok, Map.put(acc, to_string(key), value)}}
-          end
-
-        _ ->
-          {:halt, {:error, String.to_atom("invalid_#{key}")}}
-      end
-    end)
-  end
-
-  # starts_at / ends_at as ISO strings. Moving only the start keeps the
-  # event's duration. All-day events without an end last one day.
-  defp times(input, existing, acc) do
-    old_s = existing && existing["starts_at"]
-    old_e = existing && existing["ends_at"]
-
-    with {:ok, s, offset} <- parse_opt(input[:starts_at], old_s, existing && existing["utc_offset_min"]),
-         {:ok, e, _} <- parse_opt(input[:ends_at], nil, nil) do
-      all_day = Map.get(input, :all_day, existing && existing["all_day"]) == true
-
-      e =
-        cond do
-          is_integer(e) -> e
-          is_nil(s) -> nil
-          is_integer(old_s) and is_integer(old_e) -> s + (old_e - old_s)
-          all_day -> s + 86_400_000_000
-          true -> s + 3_600_000_000
-        end
-
-      cond do
-        is_integer(s) and is_integer(e) and e < s ->
-          {:error, :ends_before_start}
-
-        Map.has_key?(input, :starts_at) or Map.has_key?(input, :ends_at) ->
-          {:ok, Map.merge(acc, %{"starts_at" => s, "ends_at" => e, "utc_offset_min" => offset || 0})}
-
-        true ->
-          {:ok, acc}
-      end
-    end
-  end
-
-  defp parse_opt(nil, old, old_offset), do: {:ok, old, old_offset}
-
-  defp parse_opt(iso, _old, _old_offset) do
-    case Ids.parse_time(iso) do
-      {:ok, us, offset} -> {:ok, us, offset}
-      _ -> {:error, :invalid_time}
-    end
-  end
-
-  defp reminders(%{reminders: nil}, acc), do: {:ok, Map.put(acc, "reminders", [])}
-
-  defp reminders(%{reminders: list}, acc) when is_list(list) do
-    list = list |> Enum.uniq() |> Enum.sort()
-
-    if length(list) <= @max_reminders and Enum.all?(list, &(is_integer(&1) and &1 in 0..@max_reminder_minutes)),
-      do: {:ok, Map.put(acc, "reminders", list)},
-      else: {:error, :invalid_reminders}
-  end
-
-  defp reminders(_input, acc), do: {:ok, acc}
-
-  defp recurrence(input, acc) do
-    if Map.has_key?(input, :recurrence) do
-      with {:ok, rule} <- Recurrence.normalize(input[:recurrence]), do: {:ok, Map.put(acc, "recurrence", rule)}
-    else
-      {:ok, acc}
-    end
-  end
-
-  # Attachments point at files already uploaded through uploadFile /
-  # uploadBlob (content hash = cas), so no file bytes live in the event.
-  defp attachments(%{attachments: nil}, acc), do: {:ok, Map.put(acc, "attachments", [])}
-
-  defp attachments(%{attachments: list}, acc) when is_list(list) and length(list) <= 20 do
-    items =
-      for item <- list do
-        item = Map.new(item, fn {k, v} -> {to_string(k), v} end)
-        %{"cas" => item["cas"], "name" => item["name"]}
-      end
-
-    if Enum.all?(items, &(is_binary(&1["cas"]) and &1["cas"] != "")),
-      do: {:ok, Map.put(acc, "attachments", items)},
-      else: {:error, :invalid_attachments}
-  end
-
-  defp attachments(%{attachments: _}, _acc), do: {:error, :invalid_attachments}
-  defp attachments(_input, acc), do: {:ok, acc}
-
-  defp put_present(acc, input, key, field, fun) do
-    if Map.has_key?(input, key), do: Map.put(acc, field, fun.(input[key])), else: acc
-  end
-
-  defp timing_changed?(changes), do: Enum.any?(~w(starts_at ends_at reminders recurrence), &Map.has_key?(changes, &1))
+  defp timing_changed?(old, new), do: Enum.any?(@timing_keys, &(old[&1] != new[&1]))
 
   # Creator + everyone who accepted gets their reminders queued again.
   # Rows queued for the old time are skipped when they come due.
-  defp reschedule_all(owner, event) do
-    people = [event["created_by"] | Invites.dids(owner, event, ~w(accepted tentative))]
-    Enum.each(Enum.uniq(people), &Reminders.schedule(&1, event))
+  defp reschedule_all(owner, row) do
+    people = [row["created_by"] | Invites.dids(owner, row, ~w(accepted tentative))]
+    Enum.each(Enum.uniq(people), &Reminders.schedule(&1, row))
   end
 
-  defp tell_invitees(me, owner, event, activity, verb) do
-    recipients = Invites.dids(owner, event, ~w(pending accepted tentative)) -- [me]
+  defp tell_invitees(me, owner, row, activity, verb) do
+    recipients = Invites.dids(owner, row, ~w(needs-action pending accepted tentative)) -- [me]
 
     if recipients != [] do
-      when_text = Ids.human(event["starts_at"], event["utc_offset_min"])
-
       Notifications.send(
         recipients,
         me,
         activity,
         "calendar",
-        "#{Directory.display_name(me)} #{verb} \"#{event["title"]}\" (#{when_text}).",
-        %{"calendar_id" => event["calendar_id"], "event_id" => event["event_id"]}
+        "#{Directory.display_name(me)} #{verb} \"#{JSCal.title(JSCal.of(row))}\" (#{human_start(row)}).",
+        %{"calendar_id" => row["calendar_id"], "event_id" => row["event_id"]}
       )
     end
 
     :ok
   end
-
-  defp default_reminders do
-    :przma |> Application.get_env(:calendar, []) |> Keyword.get(:default_reminders, [15])
-  end
-
-  defp to_atom_key(k) when is_atom(k), do: k
-  defp to_atom_key(k) when is_binary(k), do: String.to_existing_atom(k)
 end

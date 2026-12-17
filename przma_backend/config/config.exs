@@ -88,10 +88,16 @@ config :przma, :doc_store_tables, [
 ]
 
 # Calendar service defaults (lib/przma/calendar).
+# Calendar Phase 1: the IANA time-zone database (tzdata library) for
+# JSCalendar "timeZone" ("America/New_York", ...). Automatic updates are
+# off: the zone data comes with the tzdata release (mix deps.update tzdata).
+config :elixir, :time_zone_database, Tzdata.TimeZoneDatabase
+config :tzdata, :autoupdate, :disabled
+
 config :przma, :calendar,
   default_timezone: "Asia/Kolkata",
   default_region: "IN_TN",
-  # minutes before the start, used when createEvent sends no reminders
+  # minutes before the start, used when createEvent sends no alerts
   default_reminders: [15]
 
 # Reminder scheduler: run on ONE node only.
